@@ -88,13 +88,21 @@ class UpdateService {
       final prefs = await Prefs.instance();
 
       final cached = _readCache(prefs);
+      var cachedAction = UpdateAction.none;
       if (cached != null) {
-        _publish(cached, currentBuild, prefs, pkg.installerStore);
+        cachedAction = _publish(cached, currentBuild, prefs, pkg.installerStore);
       }
 
       final last = prefs.getInt(_kLastCheck) ?? 0;
       final now = DateTime.now().millisecondsSinceEpoch;
-      if (now - last < _checkInterval.inMilliseconds) return;
+      // Заблокированное устройство перепроверяем по сети ВСЕГДА, игнорируя
+      // троттлинг. Иначе снятый на сервере force доходил бы до устройства
+      // только через 6 часов, и всё это время человек сидел бы в
+      // неотменяемом диалоге, из которого сам выйти не может.
+      if (cachedAction != UpdateAction.force &&
+          now - last < _checkInterval.inMilliseconds) {
+        return;
+      }
 
       final fresh = await _fetch(pkg);
       if (fresh == null) return;
@@ -109,7 +117,10 @@ class UpdateService {
     }
   }
 
-  static void _publish(
+  /// Принимает решение по манифесту и, если надо, выставляет [pending].
+  /// Возвращает решение — вызывающий по нему понимает, заблокировано ли
+  /// устройство сейчас.
+  static UpdateAction _publish(
     UpdateManifest m,
     int currentBuild,
     SharedPreferences prefs,
@@ -122,9 +133,15 @@ class UpdateService {
       snoozedUntilMs: prefs.getInt(_kSnoozedUntil) ?? 0,
       nowMs: DateTime.now().millisecondsSinceEpoch,
     );
-    if (action == UpdateAction.none) return;
+    if (action == UpdateAction.none) {
+      // Обновляться больше не нужно (на сервере сняли force / человек уже
+      // обновился). Снимаем pending — открытый диалог, в том числе
+      // неотменяемый, закроется сам (см. UpdateDialog).
+      pending.value = null;
+      return action;
+    }
     // Диалог уже висит — не подменяем его под руками у пользователя.
-    if (pending.value != null) return;
+    if (pending.value != null) return action;
 
     unawaited(AppLog.event('update_prompt', {
       'action': action.name,
@@ -133,6 +150,7 @@ class UpdateService {
       'store': installerStore ?? '',
     }));
     pending.value = UpdatePrompt(action: action, manifest: m, installerStore: installerStore);
+    return action;
   }
 
   static Future<UpdateManifest?> _fetch(PackageInfo pkg) async {

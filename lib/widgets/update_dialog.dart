@@ -22,9 +22,38 @@ class UpdateDialog extends StatefulWidget {
 
 class _UpdateDialogState extends State<UpdateDialog> {
   bool _opening = false;
+  bool _popped = false;
   String? _error;
 
   bool get _isForce => widget.prompt.action == UpdateAction.force;
+
+  @override
+  void initState() {
+    super.initState();
+    UpdateService.pending.addListener(_onPendingChanged);
+  }
+
+  @override
+  void dispose() {
+    UpdateService.pending.removeListener(_onPendingChanged);
+    super.dispose();
+  }
+
+  /// [UpdateService] снял `pending` — обновляться больше не нужно. Для
+  /// обязательного обновления это единственный способ закрыть диалог: сам
+  /// пользователь этого сделать не может, и без такой реакции ошибочно
+  /// выставленный на сервере `force` запирал бы людей до переустановки.
+  void _onPendingChanged() {
+    if (UpdateService.pending.value == null) _close();
+  }
+
+  /// Единственная точка закрытия — иначе «Позже» и слушатель `pending`
+  /// popнули бы дважды и сняли заодно экран под диалогом.
+  void _close() {
+    if (_popped || !mounted) return;
+    _popped = true;
+    Navigator.of(context).pop();
+  }
 
   Future<void> _onUpdate() async {
     setState(() {
@@ -38,8 +67,7 @@ class _UpdateDialogState extends State<UpdateDialog> {
       // магазина в это же приложение, и если он ничего не установил, диалог
       // должен встретить его снова.
       if (!_isForce) {
-        UpdateService.pending.value = null;
-        Navigator.of(context).pop();
+        UpdateService.pending.value = null;   // слушатель закроет диалог
       } else {
         setState(() => _opening = false);
       }
@@ -53,8 +81,7 @@ class _UpdateDialogState extends State<UpdateDialog> {
   }
 
   void _onLater() {
-    UpdateService.snooze(widget.prompt.manifest);
-    Navigator.of(context).pop();
+    UpdateService.snooze(widget.prompt.manifest);   // снимает pending → _close()
   }
 
   @override
