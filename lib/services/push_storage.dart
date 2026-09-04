@@ -4,6 +4,7 @@ import 'dart:math';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../models/push_item.dart';
+import 'prefs.dart';
 import 'push_logic.dart';
 
 /// История push-уведомлений в SharedPreferences.
@@ -13,8 +14,11 @@ class PushStorage {
   static const _keyItems = 'items';
   static const _maxItems = 200;
 
-  static Future<SharedPreferences> _prefs() =>
-      SharedPreferences.getInstance();
+  /// Через [Prefs], а не напрямую: список пушей пишут ОБА изолята (headless-
+  /// обработчик FCM и UI), и снимок в памяти UI-изолята после возврата из фона
+  /// не содержит принятого фоном пуша. Без перечитывания диска `markRead()`
+  /// сохранил бы устаревший список и стёр этот пуш.
+  static Future<SharedPreferences> _prefs() => Prefs.instance();
 
   /// Добавляет пуш в историю. Если `msgId` уже есть в истории — НЕ дублирует
   /// (один пуш может прийти и FCM-ом, и из серверного ящика). `timestampMs` —

@@ -11,11 +11,11 @@ import 'package:flutter_local_notifications/flutter_local_notifications.dart';
 import 'package:google_api_availability/google_api_availability.dart';
 import 'package:http/http.dart' as http;
 import 'package:package_info_plus/package_info_plus.dart';
-import 'package:shared_preferences/shared_preferences.dart';
 
 import '../firebase_options.dart';
 import '../utils/device_id.dart';
 import 'app_log.dart';
+import 'prefs.dart';
 import 'push_logic.dart';
 import 'push_storage.dart';
 
@@ -91,6 +91,8 @@ class PushService {
     _tokenSentOk = false;
     _inboxInProgress = false;
     _ackFlushInProgress = false;
+    _lastTokenCycleMs = 0;
+    Prefs.markStale();
   }
 
   /// Тест-обёртки над приватными обработчиками.
@@ -122,6 +124,35 @@ class PushService {
     Duration(seconds: 90),
     Duration(minutes: 4),
   ];
+
+  /// Пользователь сам отключил уведомления. Пока флаг стоит, приложение НЕ
+  /// получает и не регистрирует токен и не восстанавливает привязку по
+  /// device_uuid.
+  ///
+  /// Без него отписка не работала: `unregisterToken()` удаляет токен и обнуляет
+  /// `_lastToken`, после чего ближайший `resumed` вызывал
+  /// `retryTokenIfMissing()` → `ensureToken()` → новый токен уезжал на сервер,
+  /// и устройство снова числилось получателем. Снимается только явным
+  /// подключением — [allowPush].
+  static const _optOutKey = 'push_opt_out';
+
+  static Future<bool> _isOptedOut() async {
+    try {
+      return (await Prefs.instance()).getBool(_optOutKey) ?? false;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  /// Снять отписку — вызывать, когда пользователь снова подключает уведомления
+  /// (подтвердил номер). После этого токен запрашивается и уходит на сервер.
+  static Future<void> allowPush() async {
+    try {
+      await (await Prefs.instance()).setBool(_optOutKey, false);
+    } catch (_) {}
+    unawaited(AppLog.event('push_opt_in'));
+    await ensureToken(force: true);
+  }
 
   static void _log(String msg) => debugPrint('[PushService] $msg');
 
@@ -191,6 +222,11 @@ class PushService {
   }
 
   static Future<void> _bootstrapMessaging() async {
+    // Пользователь отписался — ничего не запрашиваем и не регистрируем.
+    if (await _isOptedOut()) {
+      _log('bootstrap skipped: user opted out of push');
+      return;
+    }
     try {
       await FirebaseMessaging.instance.setAutoInitEnabled(true);
     } catch (e) {
@@ -227,6 +263,11 @@ class PushService {
   static Future<void> ensureToken({bool force = false}) async {
     if (_tokenInProgress) return;
     if (_lastToken != null && !force) return;
+    // Пользователь отписался — не воскрешаем токен (см. _optOutKey).
+    if (await _isOptedOut()) {
+      _log('ensureToken skipped: user opted out of push');
+      return;
+    }
     _tokenInProgress = true;
     try {
       for (var attempt = 0; attempt <= _retryDelays.length; attempt++) {
@@ -300,7 +341,11 @@ class PushService {
   /// код по этому признаку до-регистрирует токен с уже известным user_id.
   static Future<bool> reconcileBindState() async {
     try {
-      final prefs = await SharedPreferences.getInstance();
+      final prefs = await Prefs.instance();
+      // Отписавшемуся пользователю привязку не возвращаем: сервер помнит
+      // device_uuid ещё некоторое время, и без этой проверки экран
+      // «Уведомления» сам бы включился обратно после отписки.
+      if (prefs.getBool(_optOutKey) ?? false) return false;
       final alreadyVerified = prefs.getBool('phone_verified') ?? false;
       final deviceId = await resolveDeviceId();
 
@@ -379,7 +424,7 @@ class PushService {
     if (_inboxInProgress) return;
     _inboxInProgress = true;
     try {
-      final prefs = await SharedPreferences.getInstance();
+      final prefs = await Prefs.instance();
       final userId = prefs.getString('verified_user_id') ?? '';
       if (userId.isEmpty) return; // номер не привязан — ящика нет
       final deviceId = await resolveDeviceId();
@@ -439,6 +484,11 @@ class PushService {
       await FirebaseMessaging.instance.setAutoInitEnabled(true);
     } catch (_) {}
     unawaited(AppLog.event('bg_worker_run'));
+    if (await _isOptedOut()) {
+      unawaited(AppLog.event('bg_worker_skip', {'reason': 'opted_out'}));
+      await AppLog.flush(force: true);
+      return;
+    }
     try {
       if (Platform.isIOS) await _ensureApnsToken();
       final token = await FirebaseMessaging.instance
@@ -469,8 +519,17 @@ class PushService {
   /// нет, запускаем новый цикл попыток (сеть/Play Services могли починиться).
   static void retryTokenIfMissing() {
     if (_lastToken != null || _tokenInProgress) return;
+    // Один цикл попыток длится ~5.5 минуты и на устройстве без Google Play
+    // Services заведомо ничего не даст. Приложение открывают по многу раз в
+    // день — без паузы между циклами это бесполезная работа и расход батареи.
+    final now = DateTime.now().millisecondsSinceEpoch;
+    if (now - _lastTokenCycleMs < _tokenCycleCooldown.inMilliseconds) return;
+    _lastTokenCycleMs = now;
     unawaited(ensureToken());
   }
+
+  static int _lastTokenCycleMs = 0;
+  static const _tokenCycleCooldown = Duration(minutes: 30);
 
   /// На iOS getToken() бросает исключение, пока не получен APNS-токен —
   /// ждём его до ~6 секунд, потом пробуем всё равно.
@@ -572,7 +631,42 @@ class PushService {
     return map;
   }
 
+  /// Ключи суточного лимита на отправку диагностики.
+  static const _diagDayKey = 'fcm_diag_day';
+  static const _diagCountKey = 'fcm_diag_count';
+  static const _diagPerDay = 4;
+
+  /// Можно ли ещё слать диагностику сегодня.
+  ///
+  /// На устройстве без работающих Google Play Services токен не получится
+  /// НИКОГДА, а цикл попыток перезапускается на каждом возврате приложения на
+  /// передний план (`retryTokenIfMissing`). Без лимита это 6 POST на
+  /// `fcm-log.php` за цикл — плюс столько же принудительных выгрузок журнала
+  /// (`token_fail` подпадает под `appLogIsUrgent`) — и так при каждом открытии
+  /// приложения. Диагностика с такого устройства одинаковая, поэтому
+  /// нескольких записей в сутки достаточно, чтобы причина была видна.
+  static Future<bool> _diagBudgetLeft() async {
+    try {
+      final p = await Prefs.instance();
+      final today = DateTime.now().toUtc().toIso8601String().substring(0, 10);
+      if (p.getString(_diagDayKey) != today) {
+        await p.setString(_diagDayKey, today);
+        await p.setInt(_diagCountKey, 0);
+      }
+      final used = p.getInt(_diagCountKey) ?? 0;
+      if (used >= _diagPerDay) return false;
+      await p.setInt(_diagCountKey, used + 1);
+      return true;
+    } catch (_) {
+      return true; // не смогли посчитать — лучше отправить, чем потерять
+    }
+  }
+
   static Future<void> _reportDiagnostics(Map<String, dynamic> data) async {
+    if (!await _diagBudgetLeft()) {
+      _log('diagnostics suppressed (daily budget spent)');
+      return;
+    }
     try {
       await httpClient
           .post(
@@ -719,7 +813,7 @@ class PushService {
     if (_ackFlushInProgress) return;
     _ackFlushInProgress = true;
     try {
-      final p = await SharedPreferences.getInstance();
+      final p = await Prefs.instance();
       final pending = p.getStringList(_pendingAckKey) ?? const <String>[];
       if (pending.isEmpty) return;
       final keep = <String>[];
@@ -776,7 +870,7 @@ class PushService {
 
   static Future<void> _addPendingAck(String msgId, String source) async {
     try {
-      final p = await SharedPreferences.getInstance();
+      final p = await Prefs.instance();
       final list = [...(p.getStringList(_pendingAckKey) ?? const <String>[])];
       if (list.any((e) => e == msgId || e.startsWith('$msgId$_ackSep'))) return;
       list.add('$msgId$_ackSep$source');
@@ -789,7 +883,7 @@ class PushService {
 
   static Future<bool> _isAcked(String msgId) async {
     try {
-      final p = await SharedPreferences.getInstance();
+      final p = await Prefs.instance();
       return (p.getStringList(_ackedKey) ?? const []).contains(msgId);
     } catch (_) {
       return false;
@@ -798,7 +892,7 @@ class PushService {
 
   static Future<void> _markAcked(String msgId) async {
     try {
-      final p = await SharedPreferences.getInstance();
+      final p = await Prefs.instance();
       final list = [...(p.getStringList(_ackedKey) ?? const <String>[])];
       if (list.contains(msgId)) return;
       list.add(msgId);
@@ -814,7 +908,7 @@ class PushService {
       final deviceId = await resolveDeviceId();
       final packageInfo = await PackageInfo.fromPlatform();
       final deviceInfo = DeviceInfoPlugin();
-      final prefs = await SharedPreferences.getInstance();
+      final prefs = await Prefs.instance();
       // user_id нужен серверу, чтобы при NotRegistered (приложение удалено)
       // он мог сам отвязать пуши в 1С — setpush(operation=0). См. docs/PUSH_BACKEND.md.
       final userId = prefs.getString('verified_user_id') ?? '';
@@ -867,11 +961,17 @@ class PushService {
   /// перестало числиться получателем. См. docs/PUSH_BACKEND.md.
   static Future<void> unregisterToken({String reason = 'user_disconnect'}) async {
     unawaited(AppLog.event('disconnect', {'reason': reason}));
+    // Флаг ставим ПЕРВЫМ делом, до сетевых вызовов: если запрос к серверу
+    // зависнет и пользователь тем временем свернёт/развернёт приложение,
+    // retryTokenIfMissing() не должен успеть зарегистрировать токен заново.
+    try {
+      await (await Prefs.instance()).setBool(_optOutKey, true);
+    } catch (_) {}
     try {
       final token = _lastToken ??
           await FirebaseMessaging.instance.getToken().timeout(const Duration(seconds: 10));
       final deviceId = await resolveDeviceId();
-      final prefs = await SharedPreferences.getInstance();
+      final prefs = await Prefs.instance();
       final userId = prefs.getString('verified_user_id') ?? '';
       await httpClient
           .post(

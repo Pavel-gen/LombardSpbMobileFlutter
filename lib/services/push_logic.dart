@@ -4,10 +4,18 @@ import '../models/push_item.dart';
 /// Вынесены отдельно, чтобы покрыть быстрыми unit-тестами (`dart test`) и не
 /// дублировать логику между push_storage / app_log / push_service.
 
+/// События-ошибки, которые повторяются пачкой и сами по себе ничего не решают:
+/// одна попытка получить токен из шести. Немедленная выгрузка по каждой из них
+/// давала лишний HTTP-запрос на попытку — на устройстве без Google Play
+/// Services это происходило при каждом открытии приложения. Итог цикла
+/// (`token_giveup`) и «выздоровление» остаются срочными.
+const _appLogNotUrgent = {'token_fail'};
+
 /// Событие-«ошибка», которое нельзя откладывать до пачки — `AppLog` выгружает
 /// его на сервер немедленно.
 bool appLogIsUrgent(String name) =>
-    name.contains('error') || name.endsWith('_fail') || name == 'token_giveup';
+    !_appLogNotUrgent.contains(name) &&
+    (name.contains('error') || name.endsWith('_fail') || name == 'token_giveup');
 
 /// Служебный пуш `token_refresh` (от `push-refresh-ping.php`): приложение его
 /// не показывает и не пишет в историю — только перерегистрирует токен.

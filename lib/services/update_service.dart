@@ -1,0 +1,220 @@
+import 'dart:async';
+import 'dart:convert';
+
+import 'package:flutter/foundation.dart';
+import 'package:http/http.dart' as http;
+import 'package:package_info_plus/package_info_plus.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+import 'package:url_launcher/url_launcher.dart';
+
+import '../utils/device_id.dart';
+import 'app_log.dart';
+import 'prefs.dart';
+import 'update_logic.dart';
+
+/// Манифест актуальной версии. Источник истины — наш сервер, а не магазин:
+/// приложение раздаётся и через Google Play, и через RuStore, и APK-файлом, и
+/// только сервер знает про все три сразу. Заодно это единственный способ
+/// сделать принудительное обновление (`force` / `min_supported_build`), какого
+/// у магазинов нет. См. docs/APP_UPDATE.md.
+const _versionEndpoint = 'https://lombard.center/api/app-version.php';
+
+/// Что показать пользователю.
+class UpdatePrompt {
+  final UpdateAction action;
+  final UpdateManifest manifest;
+  final String? installerStore;
+
+  const UpdatePrompt({
+    required this.action,
+    required this.manifest,
+    required this.installerStore,
+  });
+}
+
+/// Проверка обновления приложения.
+///
+/// Правила поведения (как в банковских приложениях):
+///  * проверка при запуске и при возврате из фона, но не чаще раза в 6 часов —
+///    приложение открывают по нескольку раз в день, диалог на каждый раз
+///    раздражает, а лишние запросы бессмысленны;
+///  * «Позже» откладывает предложение на 3 суток и привязано к конкретной
+///    сборке: вышла следующая — спросим снова;
+///  * обязательное обновление отсрочку игнорирует и показывается сразу;
+///  * ответ сервера кэшируется, поэтому блокирующий экран отработает и без
+///    сети (иначе обязательное обновление обходилось бы авиарежимом);
+///  * любая ошибка (нет сети, эндпоинта ещё нет на сервере, мусор в ответе) —
+///    молча ничего не показываем. Проверка версии не должна мешать работать.
+class UpdateService {
+  UpdateService._();
+
+  static const _kLastCheck = 'update_last_check_ms';
+  static const _kSnoozedBuild = 'update_snoozed_build';
+  static const _kSnoozedUntil = 'update_snoozed_until_ms';
+  static const _kCache = 'update_manifest_cache';
+
+  static const _checkInterval = Duration(hours: 6);
+  static const _snoozeFor = Duration(days: 3);
+
+  /// Заполняется, когда есть что показать; `main.dart` слушает и открывает
+  /// диалог — тем же приёмом, что `PushService.pendingPush`.
+  static final ValueNotifier<UpdatePrompt?> pending = ValueNotifier(null);
+
+  /// HTTP-клиент. В проде обычный, в тестах подменяется на MockClient.
+  @visibleForTesting
+  static http.Client httpClient = http.Client();
+
+  static bool _inProgress = false;
+
+  @visibleForTesting
+  static void resetForTest() {
+    _inProgress = false;
+    pending.value = null;
+  }
+
+  /// Проверить и, если нужно, выставить [pending]. Безопасно дёргать часто.
+  ///
+  /// Сначала решение принимается по КЭШУ — так обязательное обновление
+  /// показывается мгновенно и без сети. Затем, если пришло время, манифест
+  /// обновляется по сети и решение пересчитывается.
+  static Future<void> checkAndPrompt() async {
+    if (_inProgress) return;
+    _inProgress = true;
+    try {
+      final pkg = await PackageInfo.fromPlatform();
+      final currentBuild = int.tryParse(pkg.buildNumber) ?? 0;
+      if (currentBuild <= 0) return; // без buildNumber сравнивать нечего
+
+      final prefs = await Prefs.instance();
+
+      final cached = _readCache(prefs);
+      if (cached != null) {
+        _publish(cached, currentBuild, prefs, pkg.installerStore);
+      }
+
+      final last = prefs.getInt(_kLastCheck) ?? 0;
+      final now = DateTime.now().millisecondsSinceEpoch;
+      if (now - last < _checkInterval.inMilliseconds) return;
+
+      final fresh = await _fetch(pkg);
+      if (fresh == null) return;
+
+      await prefs.setInt(_kLastCheck, now);
+      await prefs.setString(_kCache, jsonEncode(_toJson(fresh)));
+      _publish(fresh, currentBuild, prefs, pkg.installerStore);
+    } catch (e) {
+      unawaited(AppLog.event('update_check_fail', {'err': '$e'}));
+    } finally {
+      _inProgress = false;
+    }
+  }
+
+  static void _publish(
+    UpdateManifest m,
+    int currentBuild,
+    SharedPreferences prefs,
+    String? installerStore,
+  ) {
+    final action = decideUpdate(
+      currentBuild: currentBuild,
+      manifest: m,
+      snoozedBuild: prefs.getInt(_kSnoozedBuild) ?? 0,
+      snoozedUntilMs: prefs.getInt(_kSnoozedUntil) ?? 0,
+      nowMs: DateTime.now().millisecondsSinceEpoch,
+    );
+    if (action == UpdateAction.none) return;
+    // Диалог уже висит — не подменяем его под руками у пользователя.
+    if (pending.value != null) return;
+
+    unawaited(AppLog.event('update_prompt', {
+      'action': action.name,
+      'cur': currentBuild,
+      'latest': m.latestBuild,
+      'store': installerStore ?? '',
+    }));
+    pending.value = UpdatePrompt(action: action, manifest: m, installerStore: installerStore);
+  }
+
+  static Future<UpdateManifest?> _fetch(PackageInfo pkg) async {
+    String deviceUuid = '';
+    try {
+      deviceUuid = await resolveDeviceId();
+    } catch (_) {}
+
+    // Параметры нужны серверу, чтобы уметь раскатывать постепенно (по
+    // device_uuid) и по-разному отвечать разным магазинам.
+    final uri = Uri.parse(_versionEndpoint).replace(queryParameters: {
+      'platform': defaultTargetPlatform == TargetPlatform.iOS ? 'ios' : 'android',
+      'version': pkg.version,
+      'build': pkg.buildNumber,
+      'store': pkg.installerStore ?? '',
+      'device_uuid': deviceUuid,
+      'app_source': 'flutter',
+    });
+
+    final resp = await httpClient.get(uri).timeout(const Duration(seconds: 10));
+    if (resp.statusCode != 200) return null;
+    final decoded = jsonDecode(resp.body);
+    if (decoded is! Map<String, dynamic>) return null;
+    return UpdateManifest.fromJson(decoded);
+  }
+
+  static UpdateManifest? _readCache(SharedPreferences prefs) {
+    final raw = prefs.getString(_kCache);
+    if (raw == null || raw.isEmpty) return null;
+    try {
+      final decoded = jsonDecode(raw);
+      if (decoded is! Map<String, dynamic>) return null;
+      return UpdateManifest.fromJson(decoded);
+    } catch (_) {
+      return null;
+    }
+  }
+
+  static Map<String, dynamic> _toJson(UpdateManifest m) => {
+        'latest_version': m.latestVersion,
+        'latest_build': m.latestBuild,
+        'min_supported_build': m.minSupportedBuild,
+        'force': m.force,
+        'title': m.title,
+        'message': m.message,
+        'url_play': m.urlPlay,
+        'url_play_web': m.urlPlayWeb,
+        'url_rustore': m.urlRustore,
+        'url_rustore_web': m.urlRustoreWeb,
+      };
+
+  /// Пользователь нажал «Позже» — не спрашивать про ЭТУ сборку 3 суток.
+  static Future<void> snooze(UpdateManifest m) async {
+    pending.value = null;
+    unawaited(AppLog.event('update_snoozed', {'latest': m.latestBuild}));
+    try {
+      final prefs = await Prefs.instance();
+      await prefs.setInt(_kSnoozedBuild, m.latestBuild);
+      await prefs.setInt(
+        _kSnoozedUntil,
+        DateTime.now().add(_snoozeFor).millisecondsSinceEpoch,
+      );
+    } catch (_) {}
+  }
+
+  /// Открыть магазин. Идём по ссылкам сверху вниз: диплинк `market://` или
+  /// `rustore://` не откроется, если магазина на устройстве нет, — тогда
+  /// пробуем https-версию. Возвращает true, если хоть что-то открылось.
+  static Future<bool> openStore(UpdatePrompt prompt) async {
+    final urls = storeUrlsFor(prompt.installerStore, prompt.manifest);
+    for (final url in urls) {
+      try {
+        final ok = await launchUrl(Uri.parse(url), mode: LaunchMode.externalApplication);
+        if (ok) {
+          unawaited(AppLog.event('update_store_opened', {'url': url}));
+          return true;
+        }
+      } catch (_) {
+        // следующая ссылка в списке
+      }
+    }
+    unawaited(AppLog.event('update_store_fail', {'tried': urls.length}));
+    return false;
+  }
+}

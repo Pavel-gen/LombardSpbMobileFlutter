@@ -9,7 +9,10 @@ import 'screens/landing_screen.dart';
 import 'screens/main_webview_screen.dart';
 import 'services/analytics_service.dart';
 import 'services/app_log.dart';
+import 'services/prefs.dart';
 import 'services/push_service.dart';
+import 'services/update_service.dart';
+import 'widgets/update_dialog.dart';
 
 final navigatorKey = GlobalKey<NavigatorState>();
 
@@ -98,22 +101,37 @@ class _LombardAppState extends State<LombardApp> with WidgetsBindingObserver {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
     PushService.pendingPush.addListener(_onPendingPush);
+    UpdateService.pending.addListener(_onUpdatePrompt);
+    // Первая проверка версии — после первого кадра, чтобы не задерживать
+    // отрисовку стартового экрана и чтобы navigatorKey уже был готов.
+    WidgetsBinding.instance.addPostFrameCallback(
+      (_) => unawaited(UpdateService.checkAndPrompt()),
+    );
   }
 
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
     PushService.pendingPush.removeListener(_onPendingPush);
+    UpdateService.pending.removeListener(_onUpdatePrompt);
     super.dispose();
   }
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.resumed) {
+      // Пока мы были в фоне, headless-изолят (обработчик пуша, воркер) мог
+      // записать на диск новые пуши / подтверждения. Снимок SharedPreferences
+      // в этом изоляте про них не знает, и чтение вернуло бы старое состояние,
+      // а следующая запись затёрла бы записанное фоном. Помечаем снимок
+      // устаревшим ДО любых чтений ниже — они перечитают диск.
+      Prefs.markStale();
       unawaited(AppLog.event('lifecycle_resumed'));
       // Если FCM-токен так и не сгенерировался — при каждом возврате на
       // передний план запускаем ещё один цикл попыток.
       PushService.retryTokenIfMissing();
+      // Проверка обновления (не чаще раза в 6 часов — троттлинг внутри).
+      unawaited(UpdateService.checkAndPrompt());
       // Подтянуть из серверного ящика всё, что не дошло пушем.
       unawaited(PushService.syncInbox());
       // Дослать подтверждения доставки, не ушедшие в момент приёма пуша.
@@ -135,6 +153,17 @@ class _LombardAppState extends State<LombardApp> with WidgetsBindingObserver {
     if (nav == null) return;
     nav.popUntil((route) => route.isFirst);
     nav.push(MaterialPageRoute(builder: (_) => const MainWebViewScreen()));
+  }
+
+  /// Появилось обновление — показываем диалог поверх текущего экрана, каким бы
+  /// он ни был (лендинг, WebView, калькулятор). Обязательное обновление
+  /// закрыть нельзя, см. [UpdateDialog].
+  void _onUpdatePrompt() {
+    final prompt = UpdateService.pending.value;
+    if (prompt == null) return;
+    final ctx = navigatorKey.currentContext;
+    if (ctx == null) return;
+    unawaited(showUpdateDialog(ctx, prompt));
   }
 
   @override

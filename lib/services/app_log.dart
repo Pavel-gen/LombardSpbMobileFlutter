@@ -5,9 +5,8 @@ import 'dart:math';
 import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
 import 'package:package_info_plus/package_info_plus.dart';
-import 'package:shared_preferences/shared_preferences.dart';
-
 import '../utils/device_id.dart';
+import 'prefs.dart';
 import 'push_logic.dart';
 
 const _appLogEndpoint = 'https://lombard.center/api/app-log.php';
@@ -72,7 +71,7 @@ class AppLog {
   static Future<void> _ensureIds() async {
     if (_installId.isNotEmpty && _sessionId.isNotEmpty) return;
     try {
-      final p = await SharedPreferences.getInstance();
+      final p = await Prefs.instance();
       if (_installId.isEmpty) {
         _installId = p.getString(_kInstallId) ?? '';
         if (_installId.isEmpty) {
@@ -97,7 +96,7 @@ class AppLog {
     if (kDebugMode) debugPrint('[AppLog] $name ${data ?? ''}');
 
     try {
-      final p = await SharedPreferences.getInstance();
+      final p = await Prefs.instance();
       final buf = [...(p.getStringList(_kBuffer) ?? const <String>[])];
       buf.add(line);
       if (buf.length > _maxBuffered) buf.removeRange(0, buf.length - _maxBuffered);
@@ -119,7 +118,7 @@ class AppLog {
     if (_flushing) return;
     _flushing = true;
     try {
-      final p = await SharedPreferences.getInstance();
+      final p = await Prefs.instance();
       final buf = p.getStringList(_kBuffer) ?? const <String>[];
       if (buf.isEmpty) return;
 

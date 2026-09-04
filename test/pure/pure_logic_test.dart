@@ -34,6 +34,14 @@ void main() {
         expect(appLogIsUrgent(n), isFalse, reason: n);
       }
     });
+    test('token_fail не срочно — их шесть за цикл, важен итог token_giveup', () {
+      // Каждая срочная запись = отдельная выгрузка журнала на сервер. На
+      // устройстве без Google Play Services цикл попыток заведомо провальный и
+      // повторяется при каждом открытии приложения — по одной выгрузке на
+      // попытку это лишний трафик без новой информации.
+      expect(appLogIsUrgent('token_fail'), isFalse);
+      expect(appLogIsUrgent('token_giveup'), isTrue);
+    });
   });
 
   group('isTokenRefreshPing', () {
