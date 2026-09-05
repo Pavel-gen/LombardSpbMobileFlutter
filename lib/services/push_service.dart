@@ -937,6 +937,11 @@ class PushService {
           'platform': platform,
           'device_model': deviceModel,
           'app_version': packageInfo.version,
+          // versionCode отдельным полем. По одному app_version сборки не
+          // различить: имя версии меняется реже номера (2.0.0 покрывало
+          // сборки 7, 8 и 9), поэтому адресно выбрать «кто ещё не обновился»
+          // по нему невозможно.
+          'build_number': packageInfo.buildNumber,
           'os_version': osVersion,
           'device_uuid': deviceId,
           'app_source': 'flutter',

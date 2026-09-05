@@ -121,6 +121,31 @@ void main() {
     test('заголовок по умолчанию, если сервер его не прислал', () {
       expect(UpdateManifest.fromJson({'title': ''}).title, 'Доступно обновление');
     });
+
+    test('snooze_hours читается, в т.ч. 0 (напоминать каждый запуск)', () {
+      expect(UpdateManifest.fromJson({'snooze_hours': 0}).snoozeHours, 0);
+      expect(UpdateManifest.fromJson({'snooze_hours': '24'}).snoozeHours, 24);
+    });
+
+    test('старый сервер без snooze_hours → прежние 3 суток', () {
+      // Важно отличать «поля нет» от «прислали 0»: _int вернул бы 0 в обоих
+      // случаях, и молчаливый сервер включил бы самый настойчивый режим.
+      expect(UpdateManifest.fromJson({'latest_build': 12}).snoozeHours, 72);
+    });
+  });
+
+  group('настойчивое напоминание (snooze_hours = 0)', () {
+    const nag = UpdateManifest(latestBuild: 12, snoozeHours: 0);
+
+    test('отсрочка не сохраняется, поэтому диалог виден снова', () {
+      // При snoozeHours = 0 UpdateService.snooze() ничего не пишет в префы,
+      // то есть snoozedBuild остаётся 0 — решение снова soft.
+      expect(decide(10, nag, snoozedBuild: 0, snoozedUntilMs: 0), UpdateAction.soft);
+    });
+
+    test('обновившийся человек напоминание больше не получает', () {
+      expect(decide(12, nag), UpdateAction.none);
+    });
   });
 
   group('storeUrlsFor', () {

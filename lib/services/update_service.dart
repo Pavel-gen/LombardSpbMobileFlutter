@@ -54,7 +54,6 @@ class UpdateService {
   static const _kCache = 'update_manifest_cache';
 
   static const _checkInterval = Duration(hours: 6);
-  static const _snoozeFor = Duration(days: 3);
 
   /// Заполняется, когда есть что показать; `main.dart` слушает и открывает
   /// диалог — тем же приёмом, что `PushService.pendingPush`.
@@ -196,22 +195,29 @@ class UpdateService {
         'force': m.force,
         'title': m.title,
         'message': m.message,
+        'snooze_hours': m.snoozeHours,
         'url_play': m.urlPlay,
         'url_play_web': m.urlPlayWeb,
         'url_rustore': m.urlRustore,
         'url_rustore_web': m.urlRustoreWeb,
       };
 
-  /// Пользователь нажал «Позже» — не спрашивать про ЭТУ сборку 3 суток.
+  /// Пользователь нажал «Позже» — не спрашивать про ЭТУ сборку заданный срок.
+  ///
+  /// Срок задаёт сервер (`snooze_hours`). При `0` отсрочка не запоминается
+  /// вовсе: диалог закроется сейчас, но появится снова при следующем запуске
+  /// и при каждом возврате из фона — режим настойчивого напоминания.
   static Future<void> snooze(UpdateManifest m) async {
     pending.value = null;
-    unawaited(AppLog.event('update_snoozed', {'latest': m.latestBuild}));
+    final hours = m.snoozeHours;
+    unawaited(AppLog.event('update_snoozed', {'latest': m.latestBuild, 'hours': hours}));
+    if (hours <= 0) return;
     try {
       final prefs = await Prefs.instance();
       await prefs.setInt(_kSnoozedBuild, m.latestBuild);
       await prefs.setInt(
         _kSnoozedUntil,
-        DateTime.now().add(_snoozeFor).millisecondsSinceEpoch,
+        DateTime.now().add(Duration(hours: hours)).millisecondsSinceEpoch,
       );
     } catch (_) {}
   }

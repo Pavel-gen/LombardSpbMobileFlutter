@@ -276,6 +276,11 @@ class _MainWebViewScreenState extends State<MainWebViewScreen> {
               WebViewWidget(controller: _controller),
               Positioned(
                 bottom: 16,
+                left: 16,
+                child: _homeButton(),
+              ),
+              Positioned(
+                bottom: 16,
                 right: 16,
                 child: _notificationsButton(),
               ),
@@ -285,6 +290,43 @@ class _MainWebViewScreenState extends State<MainWebViewScreen> {
                   child: const Center(child: CircularProgressIndicator()),
                 ),
               if (_pageFailed) _offlineOverlay(),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  /// Возврат на стартовый экран из любой глубины. Кнопка «назад» здесь ведёт
+  /// по истории сайта (см. PopScope выше), и, уйдя вглубь lombard.center,
+  /// выбраться на главную можно было только многократными нажатиями. С
+  /// подписью, а не одной иконкой: «домик» без текста читается не всеми.
+  ///
+  /// `popUntil(isFirst)` снимает все экраны над лендингом сразу — в том числе
+  /// «Уведомления», если их открыли поверх WebView.
+  Widget _homeButton() {
+    return Material(
+      color: Theme.of(context).colorScheme.surface,
+      elevation: 4,
+      borderRadius: BorderRadius.circular(24),
+      child: InkWell(
+        borderRadius: BorderRadius.circular(24),
+        onTap: () => Navigator.of(context).popUntil((route) => route.isFirst),
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(Icons.home_outlined,
+                  size: 20, color: Theme.of(context).colorScheme.onSurface),
+              const SizedBox(width: 6),
+              Text(
+                'На главную',
+                style: TextStyle(
+                  fontSize: 14,
+                  color: Theme.of(context).colorScheme.onSurface,
+                ),
+              ),
             ],
           ),
         ),

@@ -38,6 +38,12 @@ class UpdateManifest {
   final String title;
   final String message;
 
+  /// На сколько часов кнопка «Позже» прячет предложение обновиться.
+  /// `0` — не прятать вовсе: диалог будет показываться при каждом запуске и
+  /// возврате из фона, пока человек не обновится. Задаётся сервером, чтобы
+  /// менять настойчивость без пересборки приложения.
+  final int snoozeHours;
+
   /// Диплинки в магазины и их https-дубли (нужны, если магазина нет на
   /// устройстве и диплинк открыть нечем).
   final String urlPlay;
@@ -52,6 +58,7 @@ class UpdateManifest {
     this.force = false,
     this.title = 'Доступно обновление',
     this.message = '',
+    this.snoozeHours = 72,
     this.urlPlay = '',
     this.urlPlayWeb = '',
     this.urlRustore = '',
@@ -65,6 +72,8 @@ class UpdateManifest {
         force: j['force'] == true || j['force'] == 1 || j['force'] == '1',
         title: _str(j['title']).isEmpty ? 'Доступно обновление' : _str(j['title']),
         message: _str(j['message']),
+        // Поля нет (старый сервер) → прежние 3 суток.
+        snoozeHours: j.containsKey('snooze_hours') ? _int(j['snooze_hours']) : 72,
         urlPlay: _str(j['url_play']),
         urlPlayWeb: _str(j['url_play_web']),
         urlRustore: _str(j['url_rustore']),
