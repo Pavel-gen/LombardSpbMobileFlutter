@@ -17,10 +17,32 @@ if (keystorePropertiesFile.exists()) {
     keystoreProperties.load(FileInputStream(keystorePropertiesFile))
 }
 
+// Название приложения под конкретный магазин. В карточке Google Play уже
+// закрепилось короткое «Ломбард», а в RuStore публикуется полное юридическое
+// название. Пакет, подпись и versionCode у обеих сборок одинаковые — магазины
+// ведут нумерацию независимо друг от друга.
+//
+// Переключается переменной окружения, а не product flavor: flavor потянул бы
+// за собой отдельные каталоги ресурсов, ключ `--flavor` во всех командах сборки
+// и путаницу с google-services.json ради одной строки.
+//
+//   flutter build appbundle --release                        → «Ломбард» (Google Play)
+//   LOMBARD_STORE=rustore flutter build appbundle --release  → полное название (RuStore)
+val appLabel = when ((System.getenv("LOMBARD_STORE") ?: "gp").lowercase()) {
+    "rs", "rustore" -> "Санкт-Петербургский городской ломбард"
+    else            -> "Ломбард"
+}
+
 android {
     namespace = "best.app.lombardspb"
     compileSdk = flutter.compileSdkVersion
     ndkVersion = flutter.ndkVersion
+
+    // resValue из defaultConfig без этого флага не работает: в AGP 8 генерация
+    // ресурсов из скрипта сборки выключена по умолчанию.
+    buildFeatures {
+        resValues = true
+    }
 
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
@@ -41,6 +63,11 @@ android {
         // flag during build.
         versionCode = flutter.versionCode
         versionName = flutter.versionName
+
+        // Подставляется в android:label манифеста. Через resValue, а не
+        // manifestPlaceholders: строка попадает в обычный строковый ресурс,
+        // который система читает как UTF-8, — с кириллицей это надёжнее.
+        resValue("string", "app_name", appLabel)
     }
 
     signingConfigs {
