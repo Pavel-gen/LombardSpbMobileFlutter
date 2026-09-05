@@ -3,6 +3,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:package_info_plus/package_info_plus.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'package:lombardspb/main.dart';
@@ -36,5 +37,24 @@ void main() {
     await tester.pumpWidget(const LombardApp());
     await tester.pump();
     expect(find.byType(MaterialApp), findsOneWidget);
+  });
+
+  testWidgets('на лендинге видна версия приложения', (tester) async {
+    // Версия берётся из самой сборки, поэтому в тесте подменяем PackageInfo.
+    PackageInfo.setMockInitialValues(
+      appName: 'Ломбард',
+      packageName: 'best.app.lombardspb',
+      version: '2.1.0',
+      buildNumber: '11',
+      buildSignature: '',
+    );
+
+    await tester.pumpWidget(const LombardApp());
+    await tester.pump();       // первый кадр
+    await tester.pump();       // прилетел ответ PackageInfo → setState
+
+    // Номер сборки рядом с именем версии: по одному имени в поддержке не
+    // понять, какая именно сборка у человека (2.0.0 покрывало 7, 8 и 9).
+    expect(find.text('Версия 2.1.0 (11)'), findsOneWidget);
   });
 }

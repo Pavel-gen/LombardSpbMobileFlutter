@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:connectivity_plus/connectivity_plus.dart';
 import 'package:flutter_svg/flutter_svg.dart';
+import 'package:package_info_plus/package_info_plus.dart';
 
 import '../services/analytics_service.dart';
 import '../services/push_storage.dart';
@@ -23,13 +24,31 @@ class _LandingScreenState extends State<LandingScreen> with WidgetsBindingObserv
   int _unreadCount = 0;
   late final StreamSubscription<List<ConnectivityResult>> _connSub;
 
+  /// Версия для показа внизу экрана. Берётся из самой сборки, поэтому
+  /// обновляется сама и не может разойтись с тем, что стоит у человека.
+  String _appVersion = '';
+
   @override
   void initState() {
     super.initState();
     AnalyticsService.reportScreen('Landing');
     WidgetsBinding.instance.addObserver(this);
     _refresh();
+    _loadVersion();
     _connSub = Connectivity().onConnectivityChanged.listen((_) => _refresh());
+  }
+
+  /// Номер сборки показываем рядом с именем версии: имя меняется реже
+  /// (2.0.0 покрывало сборки 7, 8 и 9), и в поддержке по нему не понять, какая
+  /// именно сборка у человека на руках.
+  Future<void> _loadVersion() async {
+    try {
+      final info = await PackageInfo.fromPlatform();
+      if (!mounted) return;
+      setState(() => _appVersion = 'Версия ${info.version} (${info.buildNumber})');
+    } catch (_) {
+      // Не смогли прочитать — строку просто не показываем.
+    }
   }
 
   @override
@@ -171,6 +190,26 @@ class _LandingScreenState extends State<LandingScreen> with WidgetsBindingObserv
                 'lombard.center',
                 style: TextStyle(fontSize: 12, color: Colors.grey.shade400),
               ),
+              if (_appVersion.isNotEmpty)
+                Padding(
+                  padding: const EdgeInsets.only(top: 10),
+                  child: Text(
+                    _appVersion,
+                    textAlign: TextAlign.center,
+                    style: TextStyle(
+                      fontSize: 13,
+                      fontWeight: FontWeight.w600,
+                      letterSpacing: 0.4,
+                      // Тот же красный, что у точки непрочитанного уведомления
+                      // выше, — палитра остаётся единой. На тёмной теме берём
+                      // более светлый оттенок: насыщенный красный на чёрном
+                      // фоне читается плохо.
+                      color: Theme.of(context).brightness == Brightness.dark
+                          ? const Color(0xFFEF5350)
+                          : const Color(0xFFE53935),
+                    ),
+                  ),
+                ),
             ],
           ),
         ),
