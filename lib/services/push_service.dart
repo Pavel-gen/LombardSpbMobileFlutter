@@ -816,6 +816,13 @@ class PushService {
       final p = await Prefs.instance();
       final pending = p.getStringList(_pendingAckKey) ?? const <String>[];
       if (pending.isEmpty) return;
+      // Идентификатор устройства резолвим один раз на всю пачку, а не на
+      // каждое подтверждение: это обращение к платформе.
+      String deviceUuid = '';
+      try {
+        deviceUuid = await resolveDeviceId();
+      } catch (_) {}
+
       final keep = <String>[];
       var sent = 0;
       for (final entry in pending) {
@@ -824,7 +831,7 @@ class PushService {
         final source = i >= 0 ? entry.substring(i + 1) : 'queued';
         if (msgId.isEmpty) continue;
         if (await _isAcked(msgId)) continue;
-        if (await _postAck(msgId, source)) {
+        if (await _postAck(msgId, source, deviceUuid)) {
           await _markAcked(msgId);
           sent++;
         } else {
@@ -843,14 +850,27 @@ class PushService {
   }
 
   /// Один POST на push-ack.php (2 быстрых попытки). true — сервер принял (2xx).
-  static Future<bool> _postAck(String msgId, String source) async {
+  ///
+  /// `device_uuid` шлём вместе с подтверждением намеренно. Сам факт ack —
+  /// доказательство, что приложение умеет подтверждать доставку, и сервер по
+  /// нему выставляет `ack_declared = 1`. Но опознать устройство он мог только
+  /// через журнал рассылки (`push_send_log.token_id`). Если регистрация токена
+  /// почему-то не дошла или запись в журнале не нашлась, доказательство
+  /// пропадало впустую. С `device_uuid` сервер помечает строку устройства
+  /// напрямую — независимо от того, сработала ли остальная цепочка.
+  static Future<bool> _postAck(String msgId, String source, String deviceUuid) async {
     for (var attempt = 0; attempt < 2; attempt++) {
       try {
         final r = await httpClient
             .post(
               Uri.parse(_ackEndpoint),
               headers: {'Content-Type': 'application/json'},
-              body: jsonEncode({'msg_id': msgId, 'source': source}),
+              body: jsonEncode({
+                'msg_id': msgId,
+                'source': source,
+                if (deviceUuid.isNotEmpty) 'device_uuid': deviceUuid,
+                'app_source': 'flutter',
+              }),
             )
             .timeout(const Duration(seconds: 8));
         if (r.statusCode >= 200 && r.statusCode < 300) {
