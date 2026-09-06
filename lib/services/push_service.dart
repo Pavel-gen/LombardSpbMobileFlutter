@@ -14,6 +14,7 @@ import 'package:package_info_plus/package_info_plus.dart';
 
 import '../firebase_options.dart';
 import '../utils/device_id.dart';
+import '../utils/link_parser.dart';
 import 'app_log.dart';
 import 'prefs.dart';
 import 'push_logic.dart';
@@ -95,6 +96,11 @@ class PushService {
     Prefs.markStale();
   }
 
+  /// Подставить «уже полученный» FCM-токен: в тестах Firebase недоступен, а
+  /// проверить надо именно то, что с ним делают дальше (шлём / придерживаем).
+  @visibleForTesting
+  static void debugSetToken(String? token) => _lastToken = token;
+
   /// Тест-обёртки над приватными обработчиками.
   @visibleForTesting
   static Future<void> debugHandleData(Map<String, dynamic> data, {String source = 'test'}) =>
@@ -125,15 +131,23 @@ class PushService {
     Duration(minutes: 4),
   ];
 
-  /// Пользователь сам отключил уведомления. Пока флаг стоит, приложение НЕ
-  /// получает и не регистрирует токен и не восстанавливает привязку по
-  /// device_uuid.
+  /// Пользователь сам отключил уведомления. Пока флаг стоит, токен НЕ уходит на
+  /// сервер и привязка по device_uuid не восстанавливается — то есть устройство
+  /// не числится получателем. Снимается только явным подключением — [allowPush].
   ///
   /// Без него отписка не работала: `unregisterToken()` удаляет токен и обнуляет
   /// `_lastToken`, после чего ближайший `resumed` вызывал
   /// `retryTokenIfMissing()` → `ensureToken()` → новый токен уезжал на сервер,
-  /// и устройство снова числилось получателем. Снимается только явным
-  /// подключением — [allowPush].
+  /// и устройство снова числилось получателем.
+  ///
+  /// ВАЖНО: флаг гасит только РЕГИСТРАЦИЮ (единственная точка —
+  /// [_sendTokenToServer]), но НЕ получение токена. Раньше он стоял и на
+  /// `ensureToken()`, и это давало дедлок: `binddevice` на сервере отказывал
+  /// устройству без токена, а токен не запрашивался, пока нет привязки, —
+  /// отписавшись, подписаться обратно было невозможно вообще никогда
+  /// (см. диагностику device_uuid=3997efc5d4fc1be0 от 2026-09-06). Локальный
+  /// токен сам по себе безвреден: доставку определяет серверная строка
+  /// (`token IS NOT NULL AND disabled_at IS NULL`), а её мы гасим при отписке.
   static const _optOutKey = 'push_opt_out';
 
   static Future<bool> _isOptedOut() async {
@@ -144,14 +158,60 @@ class PushService {
     }
   }
 
+  /// Сервер сообщил, что это устройство отписано. Источник истины о согласии —
+  /// сервер (`fcm_tokens.disabled_reason = 'user_disconnect'`), а не префы:
+  /// префы теряются при переустановке, а `device_uuid` (ANDROID_ID) — нет.
+  static bool _serverSaysOptedOut(String body) {
+    try {
+      final j = jsonDecode(body);
+      return j is Map && j['opted_out'] == true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  /// Вернуть локальный флаг отписки, потерянный вместе с префами, и снять
+  /// восстановленную «привязку», если её успели поднять.
+  static Future<void> _restoreOptOut(String source) async {
+    try {
+      final p = await Prefs.instance();
+      if (p.getBool(_optOutKey) ?? false) return; // уже стоит — не шумим в лог
+      await p.setBool(_optOutKey, true);
+    } catch (_) {}
+    _tokenSentOk = false;
+    _log('opt-out restored from server (via $source)');
+    unawaited(AppLog.event('optout_restored', {'src': source}));
+  }
+
   /// Снять отписку — вызывать, когда пользователь снова подключает уведомления
   /// (подтвердил номер). После этого токен запрашивается и уходит на сервер.
-  static Future<void> allowPush() async {
+  ///
+  /// Возвращает `true`, если токен на руках (значит регистрация ушла или уйдёт
+  /// сейчас же). `false` — токен пока не получен; это НЕ ошибка привязки:
+  /// попытки продолжатся в фоне, а сервер до их успеха держит клиента на SMS.
+  static Future<bool> allowPush() async {
     try {
       await (await Prefs.instance()).setBool(_optOutKey, false);
     } catch (_) {}
     unawaited(AppLog.event('push_opt_in'));
-    await ensureToken(force: true);
+    // Без force: токен, добытый на старте (или сразу после отписки), актуален —
+    // ротацию ловит onTokenRefresh. Лишний getToken() тут только задержал бы
+    // экран привязки.
+    var token = await ensureToken();
+
+    // Цикл попыток мог уже идти (bootstrap / retryTokenIfMissing) — тогда
+    // ensureToken вышел сразу, ничего не сделав. Подождём его результата, но
+    // недолго: вызывающий — экран привязки номера, он не должен висеть.
+    for (var i = 0; token == null && _tokenInProgress && i < 40; i++) {
+      await Future<void>.delayed(const Duration(milliseconds: 250));
+      token = _lastToken;
+    }
+
+    // Токен могли получить, пока флаг ещё стоял, — тогда на сервер он не уехал
+    // (_sendTokenToServer придержал). Досылаем: иначе серверная строка осталась
+    // бы с token=NULL, и 1С продолжила бы слать SMS.
+    if (token != null && !_tokenSentOk) await _sendTokenToServer(token);
+    return token != null;
   }
 
   static void _log(String msg) => debugPrint('[PushService] $msg');
@@ -222,25 +282,31 @@ class PushService {
   }
 
   static Future<void> _bootstrapMessaging() async {
-    // Пользователь отписался — ничего не запрашиваем и не регистрируем.
-    if (await _isOptedOut()) {
-      _log('bootstrap skipped: user opted out of push');
-      return;
-    }
+    // Отписанному устройству токен всё равно добываем — он нужен локально,
+    // чтобы «Подключить» сработало сразу. На сервер он не уйдёт: гейт стоит в
+    // _sendTokenToServer. А вот разрешение на уведомления у отписавшегося не
+    // спрашиваем и привязку не сверяем — это уже действия «в пользу пушей».
+    final optedOut = await _isOptedOut();
     try {
       await FirebaseMessaging.instance.setAutoInitEnabled(true);
     } catch (e) {
       _log('setAutoInitEnabled failed: $e');
     }
-    try {
-      final settings = await FirebaseMessaging.instance.requestPermission();
-      _log('permission: ${settings.authorizationStatus.name}');
-      unawaited(AppLog.event('permission', {'status': settings.authorizationStatus.name}));
-    } catch (e) {
-      _log('requestPermission failed: $e');
-      unawaited(AppLog.event('permission_fail', {'err': '$e'}));
+    if (!optedOut) {
+      try {
+        final settings = await FirebaseMessaging.instance.requestPermission();
+        _log('permission: ${settings.authorizationStatus.name}');
+        unawaited(AppLog.event('permission', {'status': settings.authorizationStatus.name}));
+      } catch (e) {
+        _log('requestPermission failed: $e');
+        unawaited(AppLog.event('permission_fail', {'err': '$e'}));
+      }
     }
     await ensureToken();
+    if (optedOut) {
+      _log('bootstrap: opted out — token kept local, server registration skipped');
+      return;
+    }
     // после получения токена — сверить привязку номера с сервером
     // (лечит «разлогин» из-за потери локальных префов) и подтянуть из ящика
     // всё, что не дошло пушем.
@@ -260,14 +326,12 @@ class PushService {
   /// Пытается получить FCM-токен с ретраями. На каждой неудаче шлёт подробную
   /// диагностику на сервер (_diagEndpoint) и пишет её же в лог — чтобы было
   /// видно, ПОЧЕМУ токен не сгенерировался на конкретном устройстве.
-  static Future<void> ensureToken({bool force = false}) async {
-    if (_tokenInProgress) return;
-    if (_lastToken != null && !force) return;
-    // Пользователь отписался — не воскрешаем токен (см. _optOutKey).
-    if (await _isOptedOut()) {
-      _log('ensureToken skipped: user opted out of push');
-      return;
-    }
+  /// Возвращает полученный токен или `null`, если добыть его не удалось.
+  /// Отписка (`_optOutKey`) здесь НЕ проверяется намеренно — токен нужен
+  /// локально всегда; на сервер его не пустит [_sendTokenToServer].
+  static Future<String?> ensureToken({bool force = false}) async {
+    if (_tokenInProgress) return _lastToken;
+    if (_lastToken != null && !force) return _lastToken;
     _tokenInProgress = true;
     try {
       for (var attempt = 0; attempt <= _retryDelays.length; attempt++) {
@@ -293,7 +357,7 @@ class PushService {
                 await _collectDiagnostics(attempt: attempt, note: 'recovered'),
               ));
             }
-            return;
+            return token;
           }
           failure = 'getToken() returned null';
         } on TimeoutException catch (e, s) {
@@ -318,6 +382,7 @@ class PushService {
       }
       _log('token could NOT be acquired after ${_retryDelays.length + 1} attempts');
       unawaited(AppLog.event('token_giveup', {'attempts': _retryDelays.length + 1}));
+      return null;
     } finally {
       _tokenInProgress = false;
     }
@@ -359,6 +424,16 @@ class PushService {
       if (resp.statusCode != 200) return false;
 
       final j = jsonDecode(resp.body) as Map<String, dynamic>;
+
+      // Сервер помнит явную отписку — привязку НЕ поднимаем и возвращаем себе
+      // локальный флаг. Без этого после переустановки экран «Уведомления»
+      // показывал «подключено» человеку, который от пушей отказался: строка
+      // хранит user_id и verified_at, поэтому bind-status отдаёт bound:true.
+      if (j['opted_out'] == true) {
+        await _restoreOptOut('bind_status');
+        return false;
+      }
+
       final serverBound = j['bound'] == true;
       final uid = (j['user_id'] as String?)?.trim() ?? '';
       final bound = serverBound && uid.isNotEmpty;
@@ -751,7 +826,10 @@ class PushService {
     await _local.show(
       id: DateTime.now().millisecondsSinceEpoch.remainder(100000),
       title: title,
-      body: body,
+      // В шторке ссылка кликабельной быть не может (ограничение Android),
+      // поэтому разметку `[слово](адрес)` показываем как обычное слово.
+      // В payload уходит исходный текст — диалог сделает ссылку кликабельной.
+      body: stripLinkMarkup(body),
       notificationDetails: const NotificationDetails(android: details),
       payload: jsonEncode({
         'id': id,
@@ -924,6 +1002,15 @@ class PushService {
   }
 
   static Future<void> _sendTokenToServer(String token) async {
+    // ЕДИНСТВЕННАЯ точка, где отписка блокирует регистрацию. Сюда сходятся все
+    // пути (ensureToken, onTokenRefresh, возврат сети, refreshServerRegistration,
+    // фоновый воркер), поэтому гейт стоит здесь, а не на получении токена:
+    // токен на устройстве безвреден, получателем делает именно эта запись.
+    if (await _isOptedOut()) {
+      _log('token NOT sent: user opted out of push');
+      unawaited(AppLog.event('token_hold', {'reason': 'opt_out'}));
+      return;
+    }
     try {
       final deviceId = await resolveDeviceId();
       final packageInfo = await PackageInfo.fromPlatform();
@@ -973,6 +1060,14 @@ class PushService {
       _tokenSentOk = response.statusCode >= 200 && response.statusCode < 300;
       _log('token sent to server: HTTP ${response.statusCode}');
       unawaited(AppLog.event('token_sent', {'http': response.statusCode, 'has_user': userId.isNotEmpty}));
+
+      // Сервер помнит отписку, а мы её забыли (переустановка / очистка данных /
+      // OEM-чистка префов). Согласие хранится на сервере, локальный флаг — лишь
+      // кэш, поэтому восстанавливаем его. Сервер такую регистрацию не применил:
+      // строка осталась погашенной и без токена.
+      if (_tokenSentOk && _serverSaysOptedOut(response.body)) {
+        await _restoreOptOut('token_register');
+      }
     } catch (e) {
       _tokenSentOk = false;
       _log('failed to send token: $e (повторим при возврате сети / на след. старте)');
@@ -1022,6 +1117,14 @@ class PushService {
       _log('deleteToken failed: $e');
     }
     _lastToken = null;
+    _tokenSentOk = false;
+
+    // Старый токен отозван в FCM (это и страхует случай, когда POST выше не
+    // дошёл и сервер всё ещё считает устройство получателем). Но без токена
+    // вообще устройство подписаться обратно уже не может, поэтому сразу же
+    // добываем НОВЫЙ — только локально: _sendTokenToServer придержит его, пока
+    // стоит opt-out, так что получателем устройство не становится.
+    unawaited(ensureToken(force: true));
   }
 }
 

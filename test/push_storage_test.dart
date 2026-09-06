@@ -30,6 +30,33 @@ void main() {
     expect(await PushStorage.getAll(), hasLength(2));
   });
 
+  test('markAllRead отмечает все непрочитанные и возвращает их число', () async {
+    await PushStorage.addPush(title: 'a', body: '', link: 'l', msgId: 'm1');
+    final read = await PushStorage.addPush(title: 'b', body: '', link: 'l', msgId: 'm2');
+    await PushStorage.addPush(title: 'c', body: '', link: 'l', msgId: 'm3');
+    await PushStorage.markRead(read);
+
+    expect(await PushStorage.markAllRead(), 2); // третья уже была прочитана
+    expect(await PushStorage.hasUnread(), isFalse);
+    expect((await PushStorage.getAll()).every((e) => e.read), isTrue);
+  });
+
+  test('markAllRead на пустой/прочитанной истории — 0 и без падений', () async {
+    expect(await PushStorage.markAllRead(), 0);
+    await PushStorage.addPush(title: 'a', body: '', link: 'l', msgId: 'm1');
+    expect(await PushStorage.markAllRead(), 1);
+    expect(await PushStorage.markAllRead(), 0);
+  });
+
+  test('markAllRead не теряет и не переставляет записи', () async {
+    await PushStorage.addPush(title: 'old', body: '', link: 'l', msgId: 'o', timestampMs: 1000);
+    await PushStorage.addPush(title: 'new', body: '', link: 'l', msgId: 'n', timestampMs: 9000);
+    await PushStorage.markAllRead();
+    final all = await PushStorage.getAll();
+    expect(all.map((e) => e.title).toList(), ['new', 'old']);
+    expect(all.map((e) => e.msgId).toList(), ['n', 'o']);
+  });
+
   test('сортировка: свежая запись сверху', () async {
     await PushStorage.addPush(title: 'old', body: '', link: 'l', msgId: 'o', timestampMs: 1000);
     await PushStorage.addPush(title: 'new', body: '', link: 'l', msgId: 'n', timestampMs: 9000);

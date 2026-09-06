@@ -2,12 +2,13 @@ import 'dart:async';
 
 import 'package:connectivity_plus/connectivity_plus.dart';
 import 'package:flutter/material.dart';
-import 'package:url_launcher/url_launcher.dart';
 import 'package:webview_flutter/webview_flutter.dart';
 
 import '../services/analytics_service.dart';
 import '../services/push_service.dart';
 import '../services/push_storage.dart';
+import '../utils/external_link.dart';
+import '../utils/link_parser.dart';
 import '../widgets/linkified_text.dart';
 import 'phone_verification_screen.dart';
 
@@ -161,24 +162,36 @@ class _MainWebViewScreenState extends State<MainWebViewScreen> {
     return NavigationDecision.prevent;
   }
 
-  Future<void> _openExternally(Uri uri) async {
+  static const _bankFailMessage =
+      'Не удалось открыть приложение банка. Установите приложение банка '
+      '(Ozon Банк, Сбербанк, Т-Банк …) и повторите оплату.';
+
+  Future<void> _openExternally(Uri uri, {String failMessage = _bankFailMessage}) async {
     final messenger = ScaffoldMessenger.of(context);
     var opened = false;
     try {
-      opened = await launchUrl(uri, mode: LaunchMode.externalApplication);
+      opened = await openExternalUrl(uri.toString());
     } catch (_) {
       opened = false;
     }
     if (opened) return;
     messenger.showSnackBar(
-      const SnackBar(
-        content: Text(
-          'Не удалось открыть приложение банка. Установите приложение банка '
-          '(Ozon Банк, Сбербанк, Т-Банк …) и повторите оплату.',
-        ),
-        duration: Duration(seconds: 5),
-      ),
+      SnackBar(content: Text(failMessage), duration: const Duration(seconds: 5)),
     );
+  }
+
+  /// Единая точка открытия ссылок из уведомлений (текст пуша, кнопка «Понятно»,
+  /// ссылка из истории). Свой сайт остаётся внутри приложения, чужой домен и
+  /// deep link (`rustore://`, `market://`, `tel:`) уходят в ОС — иначе, например,
+  /// RuStore откроется веб-страницей в WebView вместо самого магазина.
+  Future<void> _openPushLink(String url) async {
+    final uri = Uri.tryParse(url);
+    if (uri == null || url.isEmpty) return;
+    if (linkTargetFor(url) == LinkTarget.inApp) {
+      _controller.loadRequest(uri);
+      return;
+    }
+    await _openExternally(uri, failMessage: 'Не удалось открыть ссылку: $url');
   }
 
   /// Аналог showPendingPushDialog() — как только страница догрузилась и есть
@@ -199,9 +212,18 @@ class _MainWebViewScreenState extends State<MainWebViewScreen> {
       context: context,
       builder: (ctx) => AlertDialog(
         title: Text(push.title),
-        // Ссылки в тексте пуша — кликабельные (внешний браузер), а кнопка
-        // «Понятно» ниже открывает основную ссылку пуша уже в этом WebView.
-        content: SingleChildScrollView(child: LinkifiedText(push.body)),
+        // Ссылки в тексте пуша кликабельны; куда их открывать — решает
+        // _openPushLink (свой сайт в этом WebView, чужой домен наружу).
+        // Кнопка «Понятно» открывает основную ссылку пуша по тем же правилам.
+        content: SingleChildScrollView(
+          child: LinkifiedText(
+            push.body,
+            onOpenLink: (url) {
+              Navigator.pop(ctx);
+              _openPushLink(url);
+            },
+          ),
+        ),
         actions: [
           TextButton(
             onPressed: () => Navigator.pop(ctx),
@@ -210,9 +232,7 @@ class _MainWebViewScreenState extends State<MainWebViewScreen> {
           TextButton(
             onPressed: () {
               Navigator.pop(ctx);
-              if (push.link.startsWith('http')) {
-                _controller.loadRequest(Uri.parse(push.link));
-              }
+              _openPushLink(push.link);
             },
             child: const Text('Понятно'),
           ),
@@ -251,10 +271,13 @@ class _MainWebViewScreenState extends State<MainWebViewScreen> {
   }
 
   Future<void> _openVerification() async {
-    await Navigator.of(context).push(
+    // Экран уведомлений возвращает ссылку, если из истории тапнули по ссылке
+    // на свой сайт: показывать её нужно здесь, в основном WebView.
+    final result = await Navigator.of(context).push(
       MaterialPageRoute(builder: (_) => const PhoneVerificationScreen()),
     );
     _refreshBadge();
+    if (result is String && mounted) await _openPushLink(result);
   }
 
   @override

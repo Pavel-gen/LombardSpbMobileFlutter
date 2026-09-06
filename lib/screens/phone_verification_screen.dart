@@ -6,7 +6,6 @@ import 'package:flutter/material.dart';
 import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:smart_auth/smart_auth.dart';
-import 'package:url_launcher/url_launcher.dart';
 
 import '../models/push_item.dart';
 import '../services/analytics_service.dart';
@@ -14,6 +13,8 @@ import '../services/app_log.dart';
 import '../services/push_service.dart';
 import '../services/push_storage.dart';
 import '../utils/device_id.dart';
+import '../utils/external_link.dart';
+import '../utils/link_parser.dart';
 import '../utils/phone_mask_formatter.dart';
 import '../widgets/linkified_text.dart';
 
@@ -249,7 +250,14 @@ class _PhoneVerificationScreenState extends State<PhoneVerificationScreen> {
         // владельца до перезапуска приложения, и первые пуши ушли бы в SMS
         // (сервер не нашёл бы токен). Если пользователь раньше отписывался,
         // токен на устройстве был удалён — allowPush() запросит новый.
-        unawaited(PushService.allowPush());
+        //
+        // Ждём результата, но не дольше 10 с: обычно токен приходит за 1–2 с, и
+        // тогда сервер (fcm-token.php, ветка liveBefore === 0) сразу включает
+        // клиенту push-канал в 1С. Не дождались — экран всё равно закрываем:
+        // привязка уже состоялась, регистрация дойдёт в фоне, а до её успеха 1С
+        // держит клиента на SMS, так что сообщения не теряются.
+        await PushService.allowPush()
+            .timeout(const Duration(seconds: 10), onTimeout: () => false);
         if (mounted) Navigator.of(context).pop(true);
       } else {
         AppLog.event('verify_fail', {'msg': json['message']});
@@ -373,20 +381,36 @@ class _PhoneVerificationScreenState extends State<PhoneVerificationScreen> {
       context: context,
       builder: (ctx) => AlertDialog(
         title: Text(item.title),
-        // Ссылки внутри текста пуша — кликабельные, открываются во внешнем
-        // браузере. Аналог formatTextWithClickableLinks() + LinkMovementMethod
-        // из PhoneVerificationActivity.kt.
-        content: SingleChildScrollView(child: LinkifiedText(item.body)),
+        // Ссылки внутри текста пуша кликабельны (в т.ч. вида `[слово](адрес)`).
+        // Аналог formatTextWithClickableLinks() + LinkMovementMethod из
+        // PhoneVerificationActivity.kt.
+        content: SingleChildScrollView(
+          child: LinkifiedText(item.body, onOpenLink: (url) => _openLink(ctx, url)),
+        ),
         actions: [
           if (item.link.startsWith('http'))
             TextButton(
-              onPressed: () => launchUrl(Uri.parse(item.link), mode: LaunchMode.externalApplication),
+              onPressed: () => _openLink(ctx, item.link),
               child: const Text('Открыть ссылку'),
             ),
           TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Закрыть')),
         ],
       ),
     );
+  }
+
+  /// Открывает ссылку из уведомления по общей политике: чужой домен и deep
+  /// link — наружу, свой сайт — в основном WebView приложения. Для второго
+  /// случая закрываем диалог и возвращаем адрес экрану-родителю: собственного
+  /// WebView у этого экрана нет.
+  void _openLink(BuildContext dialogCtx, String url) {
+    if (url.isEmpty) return;
+    if (linkTargetFor(url) == LinkTarget.inApp) {
+      Navigator.pop(dialogCtx);
+      Navigator.of(context).pop(url);
+      return;
+    }
+    openExternalUrl(url);
   }
 
   String _formatTimestamp(int ts) {
@@ -510,7 +534,23 @@ class _PhoneVerificationScreenState extends State<PhoneVerificationScreen> {
               ],
               Padding(
                 padding: const EdgeInsets.only(top: 16, bottom: 8),
-                child: Text('История уведомлений:', style: labelStyle),
+                child: Row(
+                  children: [
+                    Expanded(child: Text('История уведомлений:', style: labelStyle)),
+                    // Появляется только когда есть что отмечать.
+                    if (_unreadCount > 0)
+                      TextButton(
+                        onPressed: _markAllRead,
+                        style: TextButton.styleFrom(
+                          padding: const EdgeInsets.symmetric(horizontal: 8),
+                          minimumSize: const Size(0, 36),
+                          tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                          textStyle: const TextStyle(fontSize: 13),
+                        ),
+                        child: Text('Отметить все ($_unreadCount)'),
+                      ),
+                  ],
+                ),
               ),
               _historyList(),
             ],
@@ -518,6 +558,23 @@ class _PhoneVerificationScreenState extends State<PhoneVerificationScreen> {
         ),
       ),
     );
+  }
+
+  int get _unreadCount => _history.where((e) => !e.read).length;
+
+  /// «Отметить все прочитанными». После чистой установки inbox приносит всю
+  /// накопленную историю разом, и открывать каждое уведомление, только чтобы
+  /// снять точку с колокольчика, бессмысленно.
+  Future<void> _markAllRead() async {
+    final changed = await PushStorage.markAllRead();
+    final history = await PushStorage.getAll();
+    if (!mounted) return;
+    setState(() => _history = history);
+    if (changed > 0) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Отмечено прочитанными: $changed')),
+      );
+    }
   }
 
   Widget _historyList() {
@@ -575,7 +632,8 @@ class _PhoneVerificationScreenState extends State<PhoneVerificationScreen> {
                     Padding(
                       padding: const EdgeInsets.only(top: 2),
                       child: Text(
-                        item.body,
+                        // В превью кликать негде — показываем текст без разметки.
+                        stripLinkMarkup(item.body),
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
                         style: TextStyle(fontSize: 13, color: Colors.grey.shade700),

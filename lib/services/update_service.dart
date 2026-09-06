@@ -5,9 +5,9 @@ import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
 import 'package:package_info_plus/package_info_plus.dart';
 import 'package:shared_preferences/shared_preferences.dart';
-import 'package:url_launcher/url_launcher.dart';
 
 import '../utils/device_id.dart';
+import '../utils/external_link.dart';
 import 'app_log.dart';
 import 'prefs.dart';
 import 'update_logic.dart';
@@ -229,7 +229,7 @@ class UpdateService {
     final urls = storeUrlsFor(prompt.installerStore, prompt.manifest);
     for (final url in urls) {
       try {
-        final ok = await launchUrl(Uri.parse(url), mode: LaunchMode.externalApplication);
+        final ok = await openExternalUrl(url);
         if (ok) {
           unawaited(AppLog.event('update_store_opened', {'url': url}));
           return true;

@@ -97,10 +97,13 @@ class _LandingScreenState extends State<LandingScreen> with WidgetsBindingObserv
   }
 
   Future<void> _openVerification() async {
-    await Navigator.of(context).push(
+    // Если из истории уведомлений тапнули по ссылке на свой сайт, экран
+    // возвращает её адрес — открываем в WebView, а не во внешнем браузере.
+    final result = await Navigator.of(context).push(
       MaterialPageRoute(builder: (_) => const PhoneVerificationScreen()),
     );
     _refresh();
+    if (result is String && mounted) await _openWeb(result);
   }
 
   @override

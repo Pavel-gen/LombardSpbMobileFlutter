@@ -263,4 +263,100 @@ void main() {
       expect(hist.where((e) => e.msgId == 'p2'), hasLength(1));
     });
   });
+
+  // Отписка гасит РЕГИСТРАЦИЮ токена на сервере, но не его получение. Раньше
+  // гейт стоял на получении, и выходил дедлок: сервер не привязывал номер
+  // устройству без токена, а токен не запрашивался, пока нет привязки, —
+  // отписавшись, подписаться обратно было невозможно (разбор 2026-09-06).
+  group('opt-out', () {
+    test('отписан → токен на сервер НЕ уходит', () async {
+      SharedPreferences.setMockInitialValues({'push_opt_out': true});
+      var called = false;
+      PushService.httpClient = MockClient((_) async {
+        called = true;
+        return http.Response('{"status":"ok"}', 200);
+      });
+      PushService.debugSetToken('tok-opted-out');
+      await PushService.refreshServerRegistration();
+      await settle();
+      expect(called, isFalse);
+
+      final p = await SharedPreferences.getInstance();
+      await p.reload();
+      final events = p.getStringList('app_log_buffer') ?? const <String>[];
+      expect(events.where((e) => e.contains('token_hold')), isNotEmpty);
+    });
+
+    test('не отписан → гейт пропускает, регистрация начинается', () async {
+      SharedPreferences.setMockInitialValues({});
+      PushService.httpClient = MockClient((_) async => http.Response('{"status":"ok"}', 200));
+      PushService.debugSetToken('tok-live');
+
+      await PushService.refreshServerRegistration();
+      await settle();
+
+      // Дальше _sendTokenToServer собирает модель/версию через плагины, которых
+      // в `flutter test` нет, — до самого POST здесь не дойти. Но проверяем
+      // именно гейт: token_hold пишется ровно там, где отписка обрывает
+      // отправку, и без отписки его быть не должно.
+      final p = await SharedPreferences.getInstance();
+      await p.reload();
+      final events = p.getStringList('app_log_buffer') ?? const <String>[];
+      expect(events.where((e) => e.contains('token_hold')), isEmpty);
+    });
+
+    // Согласие живёт на сервере. Префы теряются при переустановке / очистке
+    // данных, а device_uuid (ANDROID_ID) — нет, поэтому сервер обязан напомнить
+    // телефону, что тот отписан. Иначе устройство снова станет получателем.
+    test('bind-status говорит opted_out → флаг восстановлен, привязка НЕ поднята', () async {
+      SharedPreferences.setMockInitialValues({}); // префы «потеряны»
+      PushService.httpClient = MockClient((_) async => http.Response(
+            jsonEncode({
+              'bound': true, // строка помнит user_id и verified_at
+              'opted_out': true, // но человек отписывался
+              'user_id': 'user-1',
+              'phone': '+79990000000',
+            }),
+            200,
+          ));
+
+      final restored = await PushService.reconcileBindState();
+      await settle();
+
+      expect(restored, isFalse, reason: 'привязку отписавшемуся не возвращаем');
+      final p = await SharedPreferences.getInstance();
+      await p.reload();
+      expect(p.getBool('push_opt_out'), isTrue, reason: 'локальный флаг восстановлен с сервера');
+      expect(p.getBool('phone_verified'), isNot(isTrue), reason: 'экран не должен показать «подключено»');
+    });
+
+    test('bind-status без opted_out → привязка восстанавливается как раньше', () async {
+      SharedPreferences.setMockInitialValues({});
+      PushService.httpClient = MockClient((_) async => http.Response(
+            jsonEncode({'bound': true, 'opted_out': false, 'user_id': 'user-1'}),
+            200,
+          ));
+
+      final restored = await PushService.reconcileBindState();
+      await settle();
+
+      expect(restored, isTrue);
+      final p = await SharedPreferences.getInstance();
+      await p.reload();
+      expect(p.getBool('phone_verified'), isTrue);
+      expect(p.getBool('push_opt_out'), isNot(isTrue));
+    });
+
+    test('allowPush снимает флаг — иначе подписаться обратно нельзя никогда', () async {
+      SharedPreferences.setMockInitialValues({'push_opt_out': true});
+      PushService.httpClient = MockClient((_) async => http.Response('{"status":"ok"}', 200));
+      PushService.debugSetToken('tok-back');
+
+      await PushService.allowPush();
+
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.reload();
+      expect(prefs.getBool('push_opt_out'), isFalse);
+    });
+  });
 }

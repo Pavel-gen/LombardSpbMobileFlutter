@@ -1,9 +1,11 @@
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
-import 'package:url_launcher/url_launcher.dart';
+import '../utils/external_link.dart';
+import '../utils/link_parser.dart';
 
-/// Текст, в котором ссылки (http/https/www) отображаются как настоящие ссылки
-/// (подчёркнуты, цвет акцента) и открываются по тапу.
+/// Текст, в котором ссылки кликабельны: и голые адреса (`https://…`, `www.…`),
+/// и markdown-разметка `[РуСтор](https://apps.rustore.ru/app/…)` — во втором
+/// случае видно только слово, а адрес спрятан.
 ///
 /// Аналог formatTextWithClickableLinks() + LinkMovementMethod из Android-версии
 /// (PhoneVerificationActivity.kt / MainActivity.kt), где body пуша прогонялся
@@ -19,42 +21,44 @@ class LinkifiedText extends StatefulWidget {
 
   final String text;
   final TextStyle? style;
+
+  /// Стиль ссылки. По умолчанию — синий с подчёркиванием того же цвета
+  /// (золотой акцент темы приложения для ссылок читается плохо).
   final TextStyle? linkStyle;
 
   /// Если задан — вызывается вместо системного браузера (например, чтобы
-  /// открыть ссылку в WebView текущего экрана). Иначе ссылка уходит во
-  /// внешний браузер через url_launcher — как LinkMovementMethod в оригинале.
+  /// открыть ссылку своего сайта в WebView текущего экрана; см. linkTargetFor).
+  /// Иначе ссылка уходит во внешнее приложение отдельной задачей
+  /// (см. openExternalUrl).
   final void Function(String url)? onOpenLink;
+
+  /// Цвет ссылок: тёмно-синий на светлой теме, светло-синий на тёмной.
+  static Color linkColor(BuildContext context) =>
+      Theme.of(context).brightness == Brightness.dark
+          ? const Color(0xFF64B5F6)
+          : const Color(0xFF1565C0);
 
   @override
   State<LinkifiedText> createState() => _LinkifiedTextState();
 }
 
 class _LinkifiedTextState extends State<LinkifiedText> {
-  // Ловит http(s)://... и www.... Хвостовая пунктуация ( . , ! ? ; : » ) )
-  // в ссылку не попадает — так же ведёт себя Patterns.WEB_URL в Android.
-  static final RegExp _urlRegExp = RegExp(
-    r'((?:https?://|www\.)[^\s<>()\[\]«»"]+[^\s<>()\[\]«»".,!?;:])',
-    caseSensitive: false,
-  );
-
+  /// Разобранный текст и распознаватели тапов — живут дольше одного build(),
+  /// поэтому строятся один раз на текст, а стиль применяется уже при отрисовке
+  /// (он зависит от темы, а её в initState ещё нет).
+  late List<LinkPart> _parts;
   final List<TapGestureRecognizer> _recognizers = [];
-  late List<InlineSpan> _spans;
 
   @override
   void initState() {
     super.initState();
-    _spans = _buildSpans();
+    _rebuild();
   }
 
   @override
   void didUpdateWidget(LinkifiedText oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (oldWidget.text != widget.text ||
-        oldWidget.linkStyle != widget.linkStyle ||
-        oldWidget.style != widget.style) {
-      _spans = _buildSpans();
-    }
+    if (oldWidget.text != widget.text) _rebuild();
   }
 
   @override
@@ -70,49 +74,51 @@ class _LinkifiedTextState extends State<LinkifiedText> {
     _recognizers.clear();
   }
 
-  Future<void> _open(String rawUrl) async {
-    final url = rawUrl.toLowerCase().startsWith('http') ? rawUrl : 'https://$rawUrl';
+  void _rebuild() {
+    _disposeRecognizers();
+    _parts = parseLinkedText(widget.text);
+    for (final part in _parts) {
+      final url = part.url;
+      if (url == null) continue;
+      _recognizers.add(TapGestureRecognizer()..onTap = () => _open(url));
+    }
+  }
+
+  Future<void> _open(String url) async {
     final onOpenLink = widget.onOpenLink;
     if (onOpenLink != null) {
       onOpenLink(url);
       return;
     }
-    final uri = Uri.tryParse(url);
-    if (uri == null) return;
-    await launchUrl(uri, mode: LaunchMode.externalApplication);
-  }
-
-  List<InlineSpan> _buildSpans() {
-    _disposeRecognizers();
-
-    final linkStyle = widget.linkStyle ??
-        const TextStyle(
-          color: Color(0xFF1565C0),
-          decoration: TextDecoration.underline,
-        );
-
-    final text = widget.text;
-    final spans = <InlineSpan>[];
-    var index = 0;
-    for (final match in _urlRegExp.allMatches(text)) {
-      if (match.start > index) {
-        spans.add(TextSpan(text: text.substring(index, match.start)));
-      }
-      final url = match.group(0)!;
-      final recognizer = TapGestureRecognizer()..onTap = () => _open(url);
-      _recognizers.add(recognizer);
-      spans.add(TextSpan(text: url, style: linkStyle, recognizer: recognizer));
-      index = match.end;
-    }
-    if (index < text.length) {
-      spans.add(TextSpan(text: text.substring(index)));
-    }
-    return spans;
+    await openExternalUrl(url);
   }
 
   @override
   Widget build(BuildContext context) {
     final baseStyle = widget.style ?? DefaultTextStyle.of(context).style;
-    return Text.rich(TextSpan(style: baseStyle, children: _spans));
+    final color = LinkifiedText.linkColor(context);
+    final linkStyle = widget.linkStyle ??
+        TextStyle(
+          color: color,
+          // decorationColor задаём явно: иначе подчёркивание берёт цвет от
+          // родительского стиля текста и получается разноцветным.
+          decorationColor: color,
+          decoration: TextDecoration.underline,
+        );
+
+    final spans = <InlineSpan>[];
+    var linkIndex = 0;
+    for (final part in _parts) {
+      if (part.isLink) {
+        spans.add(TextSpan(
+          text: part.text,
+          style: linkStyle,
+          recognizer: _recognizers[linkIndex++],
+        ));
+      } else {
+        spans.add(TextSpan(text: part.text));
+      }
+    }
+    return Text.rich(TextSpan(style: baseStyle, children: spans));
   }
 }

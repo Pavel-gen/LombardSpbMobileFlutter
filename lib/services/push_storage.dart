@@ -62,6 +62,21 @@ class PushStorage {
     }
   }
 
+  /// Отмечает прочитанными все записи разом. Возвращает, сколько было
+  /// непрочитанных: после чистой установки серверный ящик приносит до сотни
+  /// уведомлений сразу, и прокликивать их по одному — мучение.
+  static Future<int> markAllRead() async {
+    final list = await getAll();
+    var changed = 0;
+    for (var i = 0; i < list.length; i++) {
+      if (list[i].read) continue;
+      list[i] = list[i].copyWith(read: true);
+      changed++;
+    }
+    if (changed > 0) await _saveAll(list);
+    return changed;
+  }
+
   static Future<List<PushItem>> getAll() async {
     final prefs = await _prefs();
     final raw = prefs.getString(_keyItems);
