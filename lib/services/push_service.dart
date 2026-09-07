@@ -189,7 +189,15 @@ class PushService {
   /// Возвращает `true`, если токен на руках (значит регистрация ушла или уйдёт
   /// сейчас же). `false` — токен пока не получен; это НЕ ошибка привязки:
   /// попытки продолжатся в фоне, а сервер до их успеха держит клиента на SMS.
-  static Future<bool> allowPush() async {
+  ///
+  /// `justBound` — вызов идёт сразу после подтверждения номера. Тогда
+  /// регистрация уходит на сервер ОБЯЗАТЕЛЬНО (даже если этот же токен уже
+  /// приняли на старте) и помечается `just_bound`, а сервер по этой пометке
+  /// возвращает клиента на push-канал в 1С. Без неё привязка молча оставалась
+  /// на SMS: `_tokenSentOk` уже стоял, повторной регистрации не было, а
+  /// серверный гейт `liveBefore === 0` не срабатывал из-за старых строк того
+  /// же устройства.
+  static Future<bool> allowPush({bool justBound = false}) async {
     try {
       await (await Prefs.instance()).setBool(_optOutKey, false);
     } catch (_) {}
@@ -210,7 +218,9 @@ class PushService {
     // Токен могли получить, пока флаг ещё стоял, — тогда на сервер он не уехал
     // (_sendTokenToServer придержал). Досылаем: иначе серверная строка осталась
     // бы с token=NULL, и 1С продолжила бы слать SMS.
-    if (token != null && !_tokenSentOk) await _sendTokenToServer(token);
+    if (token != null && (justBound || !_tokenSentOk)) {
+      await _sendTokenToServer(token, justBound: justBound);
+    }
     return token != null;
   }
 
@@ -273,6 +283,8 @@ class PushService {
       }
       // Сеть вернулась — дослать подтверждения доставки, застрявшие офлайн.
       unawaited(flushPendingAcks());
+      // ...и повторить сверку привязки, если на старте она сорвалась офлайн.
+      unawaited(retryBindIfMissing());
     });
 
     // Разрешение и получение токена НЕ ждём здесь — иначе холодный старт
@@ -388,6 +400,32 @@ class PushService {
     }
   }
 
+  /// Повторить сверку привязки, если локально её всё ещё нет.
+  ///
+  /// [bootstrap] сверяется с сервером один раз, и на холодном старте без сети
+  /// эта единственная попытка пропадала впустую: человек, у которого магазин
+  /// обновил приложение ночью, открывал его в метро, видел форму ввода номера —
+  /// и восстановление откладывалось до следующего запуска.
+  ///
+  /// Для парка, переезжающего со старой (Kotlin) версии, это критично: там
+  /// локальные настройки не переносятся вообще (разные хранилища), и
+  /// `bind-status.php` — ЕДИНСТВЕННЫЙ путь вернуть привязку. Поэтому попытку
+  /// дублируем на возврате сети и на возврате из фона.
+  ///
+  /// Дёшево: если привязка уже есть или человек отписался — выходим на чтении
+  /// префов, без сети.
+  static Future<void> retryBindIfMissing() async {
+    try {
+      final p = await Prefs.instance();
+      if (p.getBool('phone_verified') ?? false) return;
+      if (p.getBool(_optOutKey) ?? false) return;
+    } catch (_) {
+      return;
+    }
+    final restored = await reconcileBindState();
+    if (restored) await refreshServerRegistration();
+  }
+
   /// Сверяет с сервером, привязан ли номер к этому устройству. Если сервер
   /// говорит «да», а локально флаг потерян (очистка префов на MIUI,
   /// переустановка, сбой миграции shared_preferences) — восстанавливаем его.
@@ -443,6 +481,26 @@ class PushService {
         'push_enabled': j['push_enabled'] == true,
         'local_verified': alreadyVerified,
       }));
+
+      // Сервер помнит привязку, но получателем устройство НЕ числится
+      // (`push_enabled:false` — строка погашена или token пуст). Это не
+      // отписка: так выглядит умерший/провернувшийся токен. Беда в том, что к
+      // этому моменту сервер уже перевёл клиента на SMS
+      // (fcmMaybeDisablePushIn1C в _fcm_tokens.php: живых токенов ноль →
+      // 1С setpush(Oper=0)), а приложение об этом не узнавало и продолжало
+      // показывать «✅ подключены». Досылаем регистрацию: увидев первый живой
+      // токен клиента, fcm-token.php в ветке liveBefore === 0 сам вернёт ему
+      // push-канал в 1С.
+      //
+      // Проверяем ДО выхода по `!bound`: лечить надо и тот случай, когда
+      // локально всё «подключено» и восстанавливать нечего.
+      if (serverBound && j['push_enabled'] != true) {
+        unawaited(AppLog.event('push_channel_heal', {'has_token': _lastToken != null}));
+        // Без токена это no-op — его добудет обычный цикл (bootstrap /
+        // retryTokenIfMissing), и регистрация уйдёт оттуда.
+        unawaited(refreshServerRegistration());
+      }
+
       if (!bound) return false;
 
       // Номер для показа на экране «Уведомления» сохраняем всегда, когда сервер
@@ -1001,7 +1059,7 @@ class PushService {
     } catch (_) {}
   }
 
-  static Future<void> _sendTokenToServer(String token) async {
+  static Future<void> _sendTokenToServer(String token, {bool justBound = false}) async {
     // ЕДИНСТВЕННАЯ точка, где отписка блокирует регистрацию. Сюда сходятся все
     // пути (ensureToken, onTokenRefresh, возврат сети, refreshServerRegistration,
     // фоновый воркер), поэтому гейт стоит здесь, а не на получении токена:
@@ -1013,6 +1071,11 @@ class PushService {
     }
     try {
       final deviceId = await resolveDeviceId();
+      // Только в диагностической сборке: без device_uuid разбор на живом
+      // аппарате слепой — по нему сверяются bind-status.php и серверный журнал,
+      // а вычислить его снаружи нельзя (ANDROID_ID выдаётся на связку
+      // «пакет + ключ подписи»).
+      if (kVerboseLog) _log('device_uuid: $deviceId');
       final packageInfo = await PackageInfo.fromPlatform();
       final deviceInfo = DeviceInfoPlugin();
       final prefs = await Prefs.instance();
@@ -1052,9 +1115,21 @@ class PushService {
           'os_version': osVersion,
           'device_uuid': deviceId,
           'app_source': 'flutter',
+          // Из какого магазина поставлено: 'com.android.vending' — Google Play,
+          // 'ru.vk.store' — RuStore, пусто — сайдлоад (APK со страницы
+          // скачивания) либо установщик, который себя не назвал.
+          //
+          // Это ответ системы, а не догадка. Раньше сервер магазин не знал
+          // вовсе, и различить парк можно было разве что по номеру версии —
+          // случайно и ненадёжно: как только в оба магазина уезжает одна и та же
+          // сборка, признак пропадает, а сайдлоад он не описывает никак.
+          'installer_store': packageInfo.installerStore ?? '',
           // Устройство умеет подтверждать доставку пуша (push-ack.php) —
           // сервер по этому флагу ждёт ack и включает SMS-подстраховку.
           'push_ack': true,
+          // Регистрация идёт следом за подтверждением номера — сервер по этому
+          // признаку вернёт клиента на push-канал в 1С (setpush Oper=1).
+          if (justBound) 'just_bound': true,
         }),
       );
       _tokenSentOk = response.statusCode >= 200 && response.statusCode < 300;

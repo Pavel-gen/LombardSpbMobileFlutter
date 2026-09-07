@@ -1,6 +1,8 @@
 // Экран «Персональные уведомления»: проверяем, что нет мигания «форма → ✅»
 // (сначала крутилка, потом последнее известное состояние), и что привязка
 // восстанавливается с сервера. `flutter test`.
+import 'dart:convert';
+
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -140,5 +142,98 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(find.text('Уведомления'), findsOneWidget);
+  });
+
+  // Разбор тупика от 07.09.2026 (device_uuid ANDROID_ID, номер +7 904 …45-13).
+  // Экран показывал «✅ подключены», а сообщения шли по SMS: сервер уже перевёл
+  // клиента на SMS-канал (у клиента не осталось живых токенов). Нажатие
+  // «Отписаться» дёргало 1С setpush(0), та отвечала «Статус PUSH у этого
+  // КонтрАгента уже снят» → success:false → экран печатал эту строку и НЕ снимал
+  // ни привязку, ни токен. Выйти было некуда: другой кнопки не было.
+  group('тупик «уже снят»', () {
+    testWidgets('отписка снимает привязку, даже когда 1С отвечает «уже снят»',
+        (tester) async {
+      SharedPreferences.setMockInitialValues({
+        'phone_verified': true,
+        'verified_user_id': 'u-1',
+        'verified_phone': '+79991234567',
+      });
+
+      // Без токена unregisterToken() падает на Firebase ещё до POST — здесь
+      // проверяется не добыча токена, а то, куда уходит отписка.
+      PushService.debugSetToken('tok-1');
+
+      final hits = <String>[];
+      PushService.httpClient = MockClient((r) async {
+        hits.add('${r.url.path}?${r.url.query}');
+        // Тот самый ответ 1С, на котором всё вставало.
+        if (r.url.path.contains('1c.php')) {
+          // MockClient не пропускает не-ASCII в String-теле — отдаём байтами.
+          return http.Response.bytes(
+            utf8.encode(
+              '{"success":false,"message":"Статус PUSH у этого КонтрАгента уже снят","status":2}',
+            ),
+            200,
+          );
+        }
+        return http.Response('{}', 200);
+      });
+
+      await pumpScreen(tester);
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.text('Отписаться от персональных пушей'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.widgetWithText(TextButton, 'Отписаться'));
+      await tester.pumpAndSettle();
+
+      // Экран вернулся к форме ввода — тупика нет.
+      expect(find.text('Введите номер телефона:'), findsOneWidget);
+      expect(find.textContaining('подключены'), findsNothing);
+      expect(find.textContaining('уже снят'), findsNothing);
+
+      final p = await SharedPreferences.getInstance();
+      await p.reload();
+      expect(p.getBool('phone_verified'), isFalse);
+      expect(p.getString('verified_user_id'), isNull);
+      expect(p.getBool('push_opt_out'), isTrue);
+
+      // Отписка идёт ОДНИМ путём — fcm-token.php?action=delete (он сам зовёт 1С
+      // setpush(0)). Прямого 1c.php?action=setpush больше нет: именно его дубль
+      // и получал от 1С «уже снят».
+      expect(hits.where((h) => h.contains('action=setpush')), isEmpty);
+      expect(hits.where((h) => h.contains('fcm-token') && h.contains('action=delete')),
+          isNotEmpty);
+    });
+
+    testWidgets('в подключённом состоянии есть выход — «Привязать номер заново»',
+        (tester) async {
+      SharedPreferences.setMockInitialValues({
+        'phone_verified': true,
+        'verified_user_id': 'u-1',
+        'verified_phone': '+79991234567',
+      });
+      PushService.httpClient = MockClient((_) async => http.Response('{}', 200));
+
+      await pumpScreen(tester);
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.text('Привязать номер заново'));
+      await tester.pumpAndSettle();
+
+      expect(find.text('Введите номер телефона:'), findsOneWidget);
+      expect(find.textContaining('подключены'), findsNothing);
+
+      // Префы не тронуты: привязка снимется только успешным binddevice.
+      final p = await SharedPreferences.getInstance();
+      await p.reload();
+      expect(p.getBool('phone_verified'), isTrue);
+      expect(p.getString('verified_user_id'), 'u-1');
+
+      // «Отмена» возвращает прежний вид, а не закрывает экран.
+      await tester.tap(find.text('Отмена'));
+      await tester.pumpAndSettle();
+      expect(find.textContaining('подключены'), findsOneWidget);
+    });
   });
 }

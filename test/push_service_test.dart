@@ -15,6 +15,30 @@ import 'package:lombardspb/services/push_storage.dart';
 // resolveDeviceId() дергает канал android_id — на хосте плагина нет, мокируем.
 const _androidIdChannel = MethodChannel('android_id');
 
+// _sendTokenToServer() собирает тело из package_info_plus и device_info_plus.
+// На Windows-хосте их плагинов нет, и регистрация падала MissingPluginException
+// ещё ДО HTTP-запроса — то есть проверить тело было нечем. Мокируем оба канала.
+const _packageInfoChannel = MethodChannel('dev.fluttercommunity.plus/package_info');
+const _deviceInfoChannel = MethodChannel('dev.fluttercommunity.plus/device_info');
+
+/// Минимальный, но полный ответ device_info_plus: AndroidDeviceInfo.fromMap
+/// требует все поля непустыми, хотя приложению нужны лишь manufacturer, model
+/// и version.release.
+const _androidInfoStub = <String, dynamic>{
+  'version': <String, dynamic>{
+    'codename': 'REL', 'incremental': '1', 'previewSdkInt': 0,
+    'release': '14', 'sdkInt': 34, 'baseOS': '', 'securityPatch': '',
+  },
+  'board': 'b', 'bootloader': 'bl', 'brand': 'test', 'device': 'd',
+  'display': 'disp', 'fingerprint': 'fp', 'hardware': 'hw', 'host': 'h',
+  'id': 'id', 'manufacturer': 'TestCorp', 'model': 'TestPhone', 'product': 'p',
+  'name': 'n', 'tags': 't', 'type': 'user', 'isPhysicalDevice': true,
+  'freeDiskSize': 1, 'totalDiskSize': 2, 'isLowRamDevice': false,
+  'physicalRamSize': 1, 'availableRamSize': 1,
+  'supported32BitAbis': <String>[], 'supported64BitAbis': <String>[],
+  'supportedAbis': <String>[], 'systemFeatures': <String>[],
+};
+
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
   final messenger = TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
@@ -25,12 +49,29 @@ void main() {
       _androidIdChannel,
       (call) async => call.method == 'getId' ? 'test-device-uuid' : null,
     );
+    messenger.setMockMethodCallHandler(
+      _packageInfoChannel,
+      (call) async => <String, dynamic>{
+        'appName': 'LombardSpb',
+        'packageName': 'best.app.lombardspb',
+        'version': '2.1.0',
+        'buildNumber': '11',
+      },
+    );
+    messenger.setMockMethodCallHandler(
+      _deviceInfoChannel,
+      (call) async => _androidInfoStub,
+    );
     PushService.resetForTest();
     AppLog.resetForTest();
     AppLog.httpClient = MockClient((_) async => http.Response('{}', 200));
   });
 
-  tearDown(() => messenger.setMockMethodCallHandler(_androidIdChannel, null));
+  tearDown(() {
+    messenger.setMockMethodCallHandler(_androidIdChannel, null);
+    messenger.setMockMethodCallHandler(_packageInfoChannel, null);
+    messenger.setMockMethodCallHandler(_deviceInfoChannel, null);
+  });
 
   Future<void> settle() => Future<void>.delayed(const Duration(milliseconds: 20));
 
@@ -178,12 +219,118 @@ void main() {
       expect(p.getString('verified_user_id'), 'keep');
     });
 
+    // Строка на сервере погашена (умер токен) → сервер уже перевёл клиента на
+    // SMS (fcmMaybeDisablePushIn1C). Раньше приложение об этом не узнавало и
+    // продолжало показывать «✅ подключены». Теперь досылаем регистрацию —
+    // fcm-token.php в ветке liveBefore === 0 вернёт клиенту push-канал в 1С.
+    /// Событие журнала — единственный устойчивый след «лечения» в тестах:
+    /// сам `_sendTokenToServer` на хосте не доходит до HTTP (нет плагинов
+    /// package_info / device_info), а буфер префов к моменту проверки уже
+    /// выгружен срочным `token_send_fail`. Поэтому смотрим, что улетело в
+    /// `app-log.php`.
+    Future<bool> healEventSent(Map<String, dynamic> bindStatus) async {
+      SharedPreferences.setMockInitialValues({'phone_verified': true, 'verified_user_id': 'keep'});
+      PushService.debugSetToken('tok-alive');
+      final logged = <String>[];
+      AppLog.httpClient = MockClient((r) async {
+        logged.add(r.body);
+        return http.Response('{}', 200);
+      });
+      PushService.httpClient = MockClient((r) async {
+        if (r.url.path.contains('bind-status')) {
+          return http.Response(jsonEncode(bindStatus), 200);
+        }
+        return http.Response('{}', 200);
+      });
+
+      await PushService.reconcileBindState();
+      await settle();
+      await AppLog.flush(force: true);
+      await settle();
+
+      return logged.any((b) => b.contains('push_channel_heal'));
+    }
+
+    test('bound:true + push_enabled:false → токен до-регистрируется на сервере', () async {
+      final healed = await healEventSent(
+          {'bound': true, 'push_enabled': false, 'user_id': 'keep'});
+      expect(healed, isTrue, reason: 'регистрация досылается — это и возвращает push-канал');
+    });
+
+    test('bound:true + push_enabled:true → лишней регистрации нет', () async {
+      final healed = await healEventSent(
+          {'bound': true, 'push_enabled': true, 'user_id': 'keep'});
+      expect(healed, isFalse);
+    });
+
     test('ошибка сервера (500) ничего не ломает', () async {
       SharedPreferences.setMockInitialValues({'phone_verified': true});
       PushService.httpClient = MockClient((_) async => http.Response('err', 500));
       await PushService.reconcileBindState();
       final p = await SharedPreferences.getInstance();
       expect(p.getBool('phone_verified'), isTrue);
+    });
+  });
+
+  group('retryBindIfMissing', () {
+    // bootstrap() сверяется с сервером ровно один раз. На холодном старте без
+    // сети эта попытка пропадала, и человек, которому магазин обновил
+    // приложение ночью, видел форму ввода номера до следующего запуска. Для
+    // парка, переезжающего с Kotlin-версии, bind-status — единственный путь
+    // вернуть привязку, поэтому попытка повторяется.
+    test('привязки нет → идёт в bind-status и восстанавливает', () async {
+      SharedPreferences.setMockInitialValues({});
+      final hits = <String>[];
+      PushService.httpClient = MockClient((r) async {
+        hits.add(r.url.path);
+        if (r.url.path.contains('bind-status')) {
+          return http.Response(
+            jsonEncode({'bound': true, 'push_enabled': true, 'user_id': 'srv-user'}),
+            200,
+          );
+        }
+        return http.Response('{}', 200);
+      });
+
+      await PushService.retryBindIfMissing();
+      await settle();
+
+      expect(hits.where((h) => h.contains('bind-status')), isNotEmpty);
+      final p = await SharedPreferences.getInstance();
+      await p.reload();
+      expect(p.getBool('phone_verified'), isTrue);
+      expect(p.getString('verified_user_id'), 'srv-user');
+    });
+
+    test('привязка уже есть → запроса нет', () async {
+      SharedPreferences.setMockInitialValues({
+        'phone_verified': true,
+        'verified_user_id': 'keep',
+      });
+      var called = false;
+      PushService.httpClient = MockClient((_) async {
+        called = true;
+        return http.Response('{}', 200);
+      });
+
+      await PushService.retryBindIfMissing();
+      await settle();
+
+      expect(called, isFalse);
+    });
+
+    test('пользователь отписался → привязку не поднимаем', () async {
+      SharedPreferences.setMockInitialValues({'push_opt_out': true});
+      var called = false;
+      PushService.httpClient = MockClient((_) async {
+        called = true;
+        return http.Response('{}', 200);
+      });
+
+      await PushService.retryBindIfMissing();
+      await settle();
+
+      expect(called, isFalse);
     });
   });
 
@@ -345,6 +492,69 @@ void main() {
       await p.reload();
       expect(p.getBool('phone_verified'), isTrue);
       expect(p.getBool('push_opt_out'), isNot(isTrue));
+    });
+
+    // Привязка обязана вернуть клиента на push-канал в 1С. Серверный гейт
+    // `liveBefore === 0` на это не годится: у устройства копятся старые строки
+    // fcm_tokens (UNIQUE висит на token, а не на device_uuid), они считаются
+    // «живыми», и setpush(1) не уходил — код на вход в ЛК приходил SMS.
+    test('allowPush(justBound) шлёт регистрацию с just_bound даже при уже принятом токене',
+        () async {
+      SharedPreferences.setMockInitialValues({'verified_user_id': 'u-1'});
+      PushService.debugSetToken('tok-alive');
+      final bodies = <String>[];
+      AppLog.httpClient = MockClient((_) async => http.Response('{}', 200));
+      PushService.httpClient = MockClient((r) async {
+        if (r.url.path.contains('fcm-token')) bodies.add(r.body);
+        return http.Response('{}', 200);
+      });
+
+      // Первая регистрация «уже прошла» — раньше это глушило вторую.
+      await PushService.refreshServerRegistration();
+      bodies.clear();
+
+      await PushService.allowPush(justBound: true);
+      await settle();
+
+      expect(bodies, isNotEmpty, reason: 'регистрация после привязки уходит всегда');
+      expect(bodies.any((b) => b.contains('"just_bound":true')), isTrue);
+    });
+
+    // Магазин установки — единственный честный признак «откуда пришло
+    // устройство». Различать парк по номеру версии нельзя: как только в оба
+    // магазина уезжает одна сборка, признак пропадает, а сайдлоад он не
+    // описывает вовсе.
+    test('регистрация несёт installer_store', () async {
+      SharedPreferences.setMockInitialValues({'verified_user_id': 'u-1'});
+      PushService.debugSetToken('tok-alive');
+      final bodies = <String>[];
+      AppLog.httpClient = MockClient((_) async => http.Response('{}', 200));
+      PushService.httpClient = MockClient((r) async {
+        if (r.url.path.contains('fcm-token')) bodies.add(r.body);
+        return http.Response('{}', 200);
+      });
+
+      await PushService.refreshServerRegistration();
+      await settle();
+
+      expect(bodies, isNotEmpty);
+      expect(bodies.first.contains('installer_store'), isTrue);
+    });
+
+    test('обычная регистрация just_bound не шлёт', () async {
+      SharedPreferences.setMockInitialValues({'verified_user_id': 'u-1'});
+      PushService.debugSetToken('tok-alive');
+      final bodies = <String>[];
+      AppLog.httpClient = MockClient((_) async => http.Response('{}', 200));
+      PushService.httpClient = MockClient((r) async {
+        if (r.url.path.contains('fcm-token')) bodies.add(r.body);
+        return http.Response('{}', 200);
+      });
+
+      await PushService.refreshServerRegistration();
+      await settle();
+
+      expect(bodies.any((b) => b.contains('just_bound')), isFalse);
     });
 
     test('allowPush снимает флаг — иначе подписаться обратно нельзя никогда', () async {

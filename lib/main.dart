@@ -105,7 +105,7 @@ class _LombardAppState extends State<LombardApp> with WidgetsBindingObserver {
     // Первая проверка версии — после первого кадра, чтобы не задерживать
     // отрисовку стартового экрана и чтобы navigatorKey уже был готов.
     WidgetsBinding.instance.addPostFrameCallback(
-      (_) => unawaited(UpdateService.checkAndPrompt()),
+      (_) => unawaited(UpdateService.checkAndPrompt(coldStart: true)),
     );
   }
 
@@ -130,8 +130,12 @@ class _LombardAppState extends State<LombardApp> with WidgetsBindingObserver {
       // Если FCM-токен так и не сгенерировался — при каждом возврате на
       // передний план запускаем ещё один цикл попыток.
       PushService.retryTokenIfMissing();
-      // Проверка обновления (не чаще раза в 6 часов — троттлинг внутри).
+      // Проверка обновления (не чаще раза в час — троттлинг внутри; холодный
+      // старт его не касается, там проверка идёт всегда).
       unawaited(UpdateService.checkAndPrompt());
+      // Привязка могла не восстановиться на старте из-за отсутствия сети —
+      // пробуем снова, пока её нет.
+      unawaited(PushService.retryBindIfMissing());
       // Подтянуть из серверного ящика всё, что не дошло пушем.
       unawaited(PushService.syncInbox());
       // Дослать подтверждения доставки, не ушедшие в момент приёма пуша.

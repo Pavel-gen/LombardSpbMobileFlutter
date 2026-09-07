@@ -11,6 +11,20 @@ import 'push_logic.dart';
 
 const _appLogEndpoint = 'https://lombard.center/api/app-log.php';
 
+/// Печатать ли события журнала в logcat на РЕЛИЗНОЙ сборке.
+///
+/// По умолчанию выключено, поэтому магазинные сборки ведут себя как раньше:
+/// события уходят только на сервер (`app-log.php`), а в logcat их нет. Это и
+/// мешало разбирать проблемы прямо на устройстве — видны были лишь строки
+/// `[PushService]`, а `bind_status` / `token_sent` / `disconnect` терялись.
+///
+/// Диагностическая сборка для разбора на живом аппарате:
+///   flutter build apk --release --dart-define=LOMBARD_VERBOSE_LOG=true
+///
+/// Влияет ТОЛЬКО на печать в logcat: ни одного решения по логике на этом
+/// флаге не завязано, поведение push и привязки не меняется.
+const kVerboseLog = bool.fromEnvironment('LOMBARD_VERBOSE_LOG');
+
 /// Структурный журнал событий приложения с выгрузкой на сервер.
 ///
 /// Зачем: `debugPrint` виден только в logcat и теряется, как только приложение
@@ -93,7 +107,7 @@ class AppLog {
     };
     var line = jsonEncode(rec);
     if (line.length > 1600) line = line.substring(0, 1600);
-    if (kDebugMode) debugPrint('[AppLog] $name ${data ?? ''}');
+    if (kDebugMode || kVerboseLog) debugPrint('[AppLog] $name ${data ?? ''}');
 
     try {
       final p = await Prefs.instance();

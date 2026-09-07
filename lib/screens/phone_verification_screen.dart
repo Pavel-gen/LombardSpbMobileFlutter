@@ -35,6 +35,17 @@ class _PhoneVerificationScreenState extends State<PhoneVerificationScreen> {
 
   bool _showCodeStep = false;
   bool _isVerified = false;
+
+  /// Пользователь сам попросил форму ввода номера, хотя устройство числится
+  /// привязанным («Привязать номер заново»). Это ЕДИНСТВЕННЫЙ выход из
+  /// рассинхрона «в приложении подключено, а сообщения идут по SMS»: повторное
+  /// подтверждение номера дёргает `binddevice`, а тот снимает `disabled_at` и
+  /// зовёт 1С setpush(Oper=1) — то есть чинит обе стороны разом.
+  ///
+  /// Флаг ЭКРАННЫЙ, префы не трогает: пока привязка не подтверждена заново,
+  /// терять `verified_user_id` нельзя (по нему работает ящик уведомлений).
+  /// Отказ от затеи просто возвращает экран в прежний вид.
+  bool _showRebind = false;
   bool _busy = false;
   bool _loading = true; // первичная загрузка локального состояния
   String _statusText = '';
@@ -103,16 +114,20 @@ class _PhoneVerificationScreenState extends State<PhoneVerificationScreen> {
       _loading = false;
     });
 
-    // ШАГ 2. Тихая синхронизация с сервером в фоне. Если локально «не
-    // привязан» — спросим сервер по device_uuid (источник истины): флаг мог
-    // потеряться из-за очистки префов на MIUI / переустановки, ИЛИ пользователь
-    // уже подключал персональные пуши на этом устройстве раньше. В этом случае
-    // включаем их сразу — без повторного ввода номера и кода из SMS.
-    if (!verifiedLocal) {
-      final restored = await PushService.reconcileBindState();
-      if (restored) {
-        await PushService.refreshServerRegistration();
-      }
+    // ШАГ 2. Тихая синхронизация с сервером в фоне. Спрашиваем сервер по
+    // device_uuid (источник истины) ВСЕГДА, а не только когда локально «не
+    // привязан»:
+    //  • локально не привязан — флаг мог потеряться из-за очистки префов на
+    //    MIUI / переустановки, ИЛИ пользователь уже подключал персональные
+    //    пуши на этом устройстве раньше. Тогда включаем их сразу — без
+    //    повторного ввода номера и кода из SMS;
+    //  • локально привязан — сверка нужна не меньше: строка на сервере могла
+    //    быть погашена (умер токен), клиент уже переведён на SMS, а экран
+    //    продолжал показывать «✅ подключены». reconcileBindState() увидит
+    //    push_enabled:false и до-зарегистрирует токен, вернув push-канал.
+    final restored = await PushService.reconcileBindState();
+    if (restored) {
+      await PushService.refreshServerRegistration();
     }
     await PushService.syncInbox();
 
@@ -256,7 +271,7 @@ class _PhoneVerificationScreenState extends State<PhoneVerificationScreen> {
         // клиенту push-канал в 1С. Не дождались — экран всё равно закрываем:
         // привязка уже состоялась, регистрация дойдёт в фоне, а до её успеха 1С
         // держит клиента на SMS, так что сообщения не теряются.
-        await PushService.allowPush()
+        await PushService.allowPush(justBound: true)
             .timeout(const Duration(seconds: 10), onTimeout: () => false);
         if (mounted) Navigator.of(context).pop(true);
       } else {
@@ -276,8 +291,27 @@ class _PhoneVerificationScreenState extends State<PhoneVerificationScreen> {
 
   void _skipVerification() {
     setState(() => _busy = false);
+    // Форму открыли из подключённого состояния — экран не закрываем: привязка
+    // никуда не делась, человек просто ошибся номером. Пусть прочитает причину
+    // и попробует ещё раз или нажмёт «Отмена».
+    if (_showRebind) return;
     Future.delayed(const Duration(milliseconds: 2500), () {
       if (mounted) Navigator.of(context).pop(true);
+    });
+  }
+
+  /// «Привязать номер заново» — показать форму, не трогая префы. Нужна, когда
+  /// экран говорит «подключено», а сообщения приходят по SMS: подтверждение
+  /// номера идёт в `binddevice`, а тот снимает на сервере `disabled_at` и зовёт
+  /// 1С setpush(Oper=1). Тем же путём меняют номер на этом устройстве.
+  void _onRebind() {
+    _phoneController.clear();
+    _codeController.clear();
+    setState(() {
+      _showRebind = true;
+      _showCodeStep = false;
+      _statusText = 'Подтвердите номер заново — это вернёт push-уведомления, '
+          'даже если сообщения уже ушли на SMS. Можно указать и другой номер.';
     });
   }
 
@@ -301,50 +335,34 @@ class _PhoneVerificationScreenState extends State<PhoneVerificationScreen> {
     await _performDisconnect();
   }
 
+  /// Отписка. Локальное состояние снимаем ВСЕГДА — что бы ни ответил сервер.
+  ///
+  /// Раньше первым шагом дёргался `1c.php?action=setpush {operation:0}`, и его
+  /// неуспех обрывал всю процедуру. Но у 1С этот вызов не идемпотентен: если
+  /// push-канал уже переведён на SMS — а это делает сам сервер, когда у клиента
+  /// не осталось живых токенов (`fcmMaybeDisablePushIn1C` в `_fcm_tokens.php`
+  /// шлёт 1С setpush(Oper=0)) — то 1С отвечает «Статус PUSH у этого
+  /// КонтрАгента уже снят», то есть `success:false`. Экран показывал эту
+  /// строку, оставлял «✅ подключены» и НЕ снимал ни токен, ни локальный флаг,
+  /// а другой кнопки в подключённом состоянии не было. Человек оказывался в
+  /// тупике: сообщения идут по SMS, отписаться нельзя, вернуться на пуши тоже.
+  ///
+  /// Вызов и не нужен: [PushService.unregisterToken] идёт в
+  /// `fcm-token.php?action=delete`, а тот сам зовёт 1С setpush(Oper=0) с этим
+  /// же `user_id`. Один путь вместо двух — и никакого дубля, который 1С
+  /// встречает словами «уже снят».
   Future<void> _performDisconnect() async {
-    final prefs = await SharedPreferences.getInstance();
-    final userId = prefs.getString('verified_user_id') ?? '';
-
-    if (userId.isEmpty) {
-      await PushService.unregisterToken();
-      await _clearVerificationLocally();
-      return;
-    }
-
     setState(() {
       _busy = true;
       _statusText = 'Отписываем от персональных пушей...';
     });
 
-    try {
-      final response = await http.post(
-        Uri.parse('https://lombard.center/api/1c.php?action=setpush'),
-        headers: {'Content-Type': 'application/json'},
-        body: jsonEncode({'user_id': userId, 'operation': 0}),
+    await PushService.unregisterToken();
+    await _clearVerificationLocally();
+    if (mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Вы отписались от персональных пушей')),
       );
-      final json = jsonDecode(response.body) as Map<String, dynamic>;
-      if (json['success'] == true) {
-        // Удаляем FCM-токен на устройстве и просим сервер снять получение
-        // пушей (по этому же device_uuid/user_id) — чтобы токен не оставался
-        // «живым» получателем после отключения.
-        await PushService.unregisterToken();
-        await _clearVerificationLocally();
-        if (mounted) {
-          ScaffoldMessenger.of(context).showSnackBar(
-            const SnackBar(content: Text('Вы отписались от персональных пушей')),
-          );
-        }
-      } else {
-        setState(() {
-          _statusText = json['message'] as String? ?? 'Не удалось отписаться от персональных пушей';
-          _busy = false;
-        });
-      }
-    } catch (e) {
-      setState(() {
-        _statusText = 'Ошибка сети: $e';
-        _busy = false;
-      });
     }
   }
 
@@ -361,6 +379,7 @@ class _PhoneVerificationScreenState extends State<PhoneVerificationScreen> {
       _busy = false;
       _isVerified = false;
       _showCodeStep = false;
+      _showRebind = false;
       _currentUserId = '';
       _currentPhone = '';
       _currentKod = '';
@@ -451,7 +470,7 @@ class _PhoneVerificationScreenState extends State<PhoneVerificationScreen> {
                     style: TextStyle(color: cs.onSurfaceVariant),
                   ),
                 ),
-              if (_isVerified) ...[
+              if (_isVerified && !_showRebind) ...[
                 Padding(
                   padding: const EdgeInsets.only(bottom: 8),
                   child: Text(
@@ -470,24 +489,11 @@ class _PhoneVerificationScreenState extends State<PhoneVerificationScreen> {
                     style: TextStyle(fontSize: 14, color: cs.onSurfaceVariant),
                   ),
                 ),
-                Align(
-                  alignment: Alignment.centerLeft,
-                  child: TextButton(
-                    onPressed: _busy ? null : _onDisconnect,
-                    style: TextButton.styleFrom(
-                      foregroundColor: cs.onSurfaceVariant,
-                      padding: EdgeInsets.zero,
-                      minimumSize: const Size(0, 36),
-                      tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                      textStyle: const TextStyle(
-                        fontSize: 13,
-                        fontWeight: FontWeight.w400,
-                        decoration: TextDecoration.underline,
-                      ),
-                    ),
-                    child: const Text('Отписаться от персональных пушей'),
-                  ),
-                ),
+                // Запасной выход из подключённого состояния. Раньше здесь была
+                // ровно одна кнопка — «Отписаться», и когда сообщения де-факто
+                // уходили по SMS, вернуться на пуши было нечем.
+                _linkButton(cs, 'Привязать номер заново', _onRebind),
+                _linkButton(cs, 'Отписаться от персональных пушей', _onDisconnect),
               ] else if (!_showCodeStep) ...[
                 Text('Введите номер телефона:', style: labelStyle),
                 TextField(
@@ -505,10 +511,7 @@ class _PhoneVerificationScreenState extends State<PhoneVerificationScreen> {
                     child: const Text('Получить код'),
                   ),
                 ),
-                TextButton(
-                  onPressed: () => Navigator.of(context).pop(false),
-                  child: const Text('Пропустить', style: TextStyle(color: Colors.grey)),
-                ),
+                _skipOrCancelButton(),
               ] else ...[
                 Text('Введите код из СМС:', style: labelStyle),
                 TextField(
@@ -527,10 +530,7 @@ class _PhoneVerificationScreenState extends State<PhoneVerificationScreen> {
                     child: const Text('Подтвердить'),
                   ),
                 ),
-                TextButton(
-                  onPressed: () => Navigator.of(context).pop(false),
-                  child: const Text('Пропустить', style: TextStyle(color: Colors.grey)),
-                ),
+                _skipOrCancelButton(),
               ],
               Padding(
                 padding: const EdgeInsets.only(top: 16, bottom: 8),
@@ -559,6 +559,45 @@ class _PhoneVerificationScreenState extends State<PhoneVerificationScreen> {
       ),
     );
   }
+
+  /// Нижняя кнопка формы. Обычно это «Пропустить» — экран закрывается без
+  /// привязки. Но если форму открыли из подключённого состояния
+  /// («Привязать номер заново»), закрывать экран нечестно: пользователь
+  /// передумал менять привязку, а не уходить с экрана — возвращаем прежний вид.
+  Widget _skipOrCancelButton() => TextButton(
+        onPressed: _showRebind
+            ? () => setState(() {
+                  _showRebind = false;
+                  _showCodeStep = false;
+                  _statusText = '';
+                })
+            : () => Navigator.of(context).pop(false),
+        child: Text(
+          _showRebind ? 'Отмена' : 'Пропустить',
+          style: const TextStyle(color: Colors.grey),
+        ),
+      );
+
+  /// Второстепенное действие подключённого состояния — подчёркнутая ссылка,
+  /// прижатая влево (как было у единственной кнопки «Отписаться»).
+  Widget _linkButton(ColorScheme cs, String label, VoidCallback onPressed) => Align(
+        alignment: Alignment.centerLeft,
+        child: TextButton(
+          onPressed: _busy ? null : onPressed,
+          style: TextButton.styleFrom(
+            foregroundColor: cs.onSurfaceVariant,
+            padding: EdgeInsets.zero,
+            minimumSize: const Size(0, 36),
+            tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+            textStyle: const TextStyle(
+              fontSize: 13,
+              fontWeight: FontWeight.w400,
+              decoration: TextDecoration.underline,
+            ),
+          ),
+          child: Text(label),
+        ),
+      );
 
   int get _unreadCount => _history.where((e) => !e.read).length;
 
