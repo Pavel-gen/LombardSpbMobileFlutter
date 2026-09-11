@@ -9,7 +9,7 @@ import '../services/push_service.dart';
 import '../services/push_storage.dart';
 import '../utils/external_link.dart';
 import '../utils/link_parser.dart';
-import '../widgets/linkified_text.dart';
+import '../widgets/push_dialog.dart';
 import 'phone_verification_screen.dart';
 
 /// Полноэкранный WebView сайта lombard.center — аналог MainActivity.kt.
@@ -96,6 +96,7 @@ class _MainWebViewScreenState extends State<MainWebViewScreen> {
             // заглушка должна остаться на экране, а не гаситься этим "успешным" finish.
             setState(() => _loading = false);
             _onPendingPushChanged();
+            unawaited(_checkPageNotBlank());
           },
           onWebResourceError: (error) {
             if (error.isForMainFrame ?? true) {
@@ -207,38 +208,9 @@ class _MainWebViewScreenState extends State<MainWebViewScreen> {
     await PushStorage.markRead(push.id);
     _refreshBadge();
     if (!mounted) return;
-
-    await showDialog<void>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        title: Text(push.title),
-        // Ссылки в тексте пуша кликабельны; куда их открывать — решает
-        // _openPushLink (свой сайт в этом WebView, чужой домен наружу).
-        // Кнопка «Понятно» открывает основную ссылку пуша по тем же правилам.
-        content: SingleChildScrollView(
-          child: LinkifiedText(
-            push.body,
-            onOpenLink: (url) {
-              Navigator.pop(ctx);
-              _openPushLink(url);
-            },
-          ),
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(ctx),
-            child: const Text('Отмена'),
-          ),
-          TextButton(
-            onPressed: () {
-              Navigator.pop(ctx);
-              _openPushLink(push.link);
-            },
-            child: const Text('Понятно'),
-          ),
-        ],
-      ),
-    );
+    // Ссылки в тексте пуша и кнопка «Понятно» открываются через _openPushLink:
+    // свой сайт — в этом же WebView, чужой домен — наружу.
+    await showPushDialog(context, push, onOpenLink: _openPushLink);
   }
 
   void _beginPageLoad() {
@@ -248,6 +220,34 @@ class _MainWebViewScreenState extends State<MainWebViewScreen> {
     _loadTimeoutTimer = Timer(_pageLoadTimeout, () {
       if (_loading) _showOfflinePlaceholder();
     });
+  }
+
+  /// Ловит случай, когда WebView сам не увидел ошибки (`onPageFinished`
+  /// отработал штатно), а страница сайта фактически ничего не отрисовала —
+  /// например, из-за JS-исключения на самой странице (гонка с впрыском
+  /// `window.Android` в onPageStarted на некоторых движках WebView). Без этой
+  /// проверки такой случай выглядит для пользователя как голый белый экран,
+  /// а не как понятная заглушка «не удалось загрузить».
+  Future<void> _checkPageNotBlank() async {
+    // Даём странице время дорисовать асинхронный контент, прежде чем судить
+    // о ней как о пустой.
+    await Future.delayed(const Duration(milliseconds: 700));
+    if (!mounted || _pageFailed) return;
+    try {
+      final result = await _controller.runJavaScriptReturningResult(
+        '(function(){try{var b=document.body;if(!b)return 0;'
+        'return b.innerHTML.replace(/\\s+/g,"").length;}catch(e){return -1;}})()',
+      );
+      final length = int.tryParse(result.toString()) ?? -1;
+      // -1 — не смогли проверить (ошибка выполнения JS), считаем страницу ОК.
+      // Небольшой порог вместо строгого 0 — у части реальных страниц в body
+      // остаются пустые обёртки/комментарии на десяток символов.
+      if (length >= 0 && length < 30) {
+        _showOfflinePlaceholder();
+      }
+    } catch (_) {
+      // не смогли проверить — не считаем это ошибкой загрузки
+    }
   }
 
   void _showOfflinePlaceholder() {

@@ -6,7 +6,13 @@ import 'package:flutter_svg/flutter_svg.dart';
 import 'package:package_info_plus/package_info_plus.dart';
 
 import '../services/analytics_service.dart';
+import '../services/prefs.dart';
+import '../services/push_service.dart';
 import '../services/push_storage.dart';
+import '../utils/external_link.dart';
+import '../utils/link_parser.dart';
+import '../utils/privacy_policy.dart';
+import '../widgets/push_dialog.dart';
 import 'calculator_screen.dart';
 import 'main_webview_screen.dart';
 import 'phone_verification_screen.dart';
@@ -36,6 +42,97 @@ class _LandingScreenState extends State<LandingScreen> with WidgetsBindingObserv
     _refresh();
     _loadVersion();
     _connSub = Connectivity().onConnectivityChanged.listen((_) => _refresh());
+    PushService.pendingPush.addListener(_onPendingPushChanged);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      unawaited(_maybeShowPrivacyNotice());
+      // Тап по уведомлению мог выставить pendingPush ДО того, как этот
+      // listener подписался (см. аналогичный комментарий в main.dart) —
+      // проверяем текущее значение явно.
+      _onPendingPushChanged();
+    });
+  }
+
+  /// Диалог с текстом пуша показываем прямо на стартовом экране — не нужно
+  /// ради этого открывать сайт в WebView. Сайт открывается, только если
+  /// человек сам нажмёт «Понятно» или ссылку внутри текста (см. _openPushLink).
+  void _onPendingPushChanged() {
+    final push = PushService.pendingPush.value;
+    if (push == null) return;
+    _showPushDialog(push);
+  }
+
+  Future<void> _showPushDialog(PendingPush push) async {
+    PushService.pendingPush.value = null;
+    await PushStorage.markRead(push.id);
+    _refresh();
+    if (!mounted) return;
+    await showPushDialog(context, push, onOpenLink: _openPushLink);
+  }
+
+  /// Свой сайт — открываем в WebView (новый маршрут, у Landing нет живого
+  /// WebView-контроллера); чужой домен/deep link — наружу, как в MainWebViewScreen.
+  Future<void> _openPushLink(String url) async {
+    final uri = Uri.tryParse(url);
+    if (uri == null || url.isEmpty) return;
+    if (linkTargetFor(url) == LinkTarget.inApp) {
+      await _openWeb(url);
+      return;
+    }
+    final opened = await openExternalUrl(url);
+    if (!opened && mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Не удалось открыть ссылку: $url')),
+      );
+    }
+  }
+
+  static const _privacyNoticeShownKey = 'privacy_notice_shown';
+
+  /// Требование AppGallery (правило 7.5): при первом запуске явно предложить
+  /// ознакомиться с политикой конфиденциальности, а не прятать её в недрах
+  /// приложения. Показываем один раз за всё время жизни приложения: флаг
+  /// ставится после того, как диалог закрылся — неважно, кнопкой или системной
+  /// «назад» (`showDialog` довершается в обоих случаях одинаково).
+  Future<void> _maybeShowPrivacyNotice() async {
+    final prefs = await Prefs.instance();
+    if (prefs.getBool(_privacyNoticeShownKey) ?? false) return;
+    if (!mounted) return;
+    await showDialog<void>(
+      context: context,
+      barrierDismissible: false,
+      builder: (ctx) => AlertDialog(
+        // Дефолтный размер заголовка AlertDialog (24sp) не помещает слово
+        // «конфиденциальности» на строке диалога — оно рвётся посередине.
+        // Меньший размер укладывает его целиком.
+        title: const Text(
+          'Политика конфиденциальности',
+          style: TextStyle(fontSize: 19, fontWeight: FontWeight.w600),
+        ),
+        content: const Text(
+          'Прежде чем пользоваться приложением, ознакомьтесь с политикой '
+          'конфиденциальности: какие данные мы собираем (номер телефона, '
+          'данные устройства, push-токен) и как их используем.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () {
+              Navigator.of(ctx).pop();
+              Navigator.of(context).push(
+                MaterialPageRoute(
+                  builder: (_) => const MainWebViewScreen(initialUrl: privacyPolicyUrl),
+                ),
+              );
+            },
+            child: const Text('Открыть политику'),
+          ),
+          ElevatedButton(
+            onPressed: () => Navigator.of(ctx).pop(),
+            child: const Text('Понятно'),
+          ),
+        ],
+      ),
+    );
+    await prefs.setBool(_privacyNoticeShownKey, true);
   }
 
   /// Номер сборки показываем рядом с именем версии: имя меняется реже
@@ -54,6 +151,7 @@ class _LandingScreenState extends State<LandingScreen> with WidgetsBindingObserv
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
+    PushService.pendingPush.removeListener(_onPendingPushChanged);
     _connSub.cancel();
     super.dispose();
   }

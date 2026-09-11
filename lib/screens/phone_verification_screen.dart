@@ -16,7 +16,9 @@ import '../utils/device_id.dart';
 import '../utils/external_link.dart';
 import '../utils/link_parser.dart';
 import '../utils/phone_mask_formatter.dart';
+import '../utils/privacy_policy.dart';
 import '../widgets/linkified_text.dart';
+import 'main_webview_screen.dart';
 
 /// Привязка номера телефона (push-уведомления) + история пушей.
 /// Аналог PhoneVerificationActivity.kt + SmsCodeRetriever.kt (SMS User Consent API).
@@ -503,7 +505,9 @@ class _PhoneVerificationScreenState extends State<PhoneVerificationScreen> {
                   inputFormatters: [PhoneMaskFormatter()],
                   decoration: const InputDecoration(hintText: '+7 (999) 123-45-67'),
                 ),
-                const SizedBox(height: 12),
+                const SizedBox(height: 8),
+                _privacyPolicyNotice(cs),
+                const SizedBox(height: 8),
                 SizedBox(
                   height: 52,
                   child: ElevatedButton(
@@ -556,6 +560,21 @@ class _PhoneVerificationScreenState extends State<PhoneVerificationScreen> {
             ],
           ),
         ),
+      ),
+    );
+  }
+
+  /// Требование AppGallery (правило 7.5): ссылка на политику должна быть явно
+  /// видна прямо на форме входа/подтверждения номера, а не только в диалоге
+  /// при первом запуске (LandingScreen).
+  Widget _privacyPolicyNotice(ColorScheme cs) {
+    return InkWell(
+      onTap: () => Navigator.of(context).push(
+        MaterialPageRoute(builder: (_) => const MainWebViewScreen(initialUrl: privacyPolicyUrl)),
+      ),
+      child: Text(
+        'Отправляя номер, вы соглашаетесь с политикой конфиденциальности',
+        style: TextStyle(fontSize: 12, color: cs.primary, decoration: TextDecoration.underline),
       ),
     );
   }

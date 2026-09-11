@@ -104,9 +104,16 @@ class _LombardAppState extends State<LombardApp> with WidgetsBindingObserver {
     UpdateService.pending.addListener(_onUpdatePrompt);
     // Первая проверка версии — после первого кадра, чтобы не задерживать
     // отрисовку стартового экрана и чтобы navigatorKey уже был готов.
-    WidgetsBinding.instance.addPostFrameCallback(
-      (_) => unawaited(UpdateService.checkAndPrompt(coldStart: true)),
-    );
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      unawaited(UpdateService.checkAndPrompt(coldStart: true));
+      // Холодный старт тапом по уведомлению (процесс был убит): PushService.init()
+      // в main() уже выставил pendingPush.value ДО того, как listener выше успел
+      // подписаться — ValueNotifier не шлёт текущее значение новым подписчикам,
+      // только последующие изменения. Без этого вызова самый первый пуш, ради
+      // которого приложение вообще запустили, никто не подхватывал, и человек
+      // видел обычный лендинг вместо диалога с текстом уведомления.
+      _onPendingPush();
+    });
   }
 
   @override
@@ -148,7 +155,11 @@ class _LombardAppState extends State<LombardApp> with WidgetsBindingObserver {
 
   /// Тап по push-уведомлению — как запуск MainActivity через PendingIntent в оригинале.
   /// Если WebView-экран уже открыт, ничего не делаем — он сам подхватит пуш
-  /// через собственный listener на PushService.pendingPush.
+  /// через собственный listener на PushService.pendingPush. Иначе просто
+  /// возвращаемся на стартовый экран: диалог с текстом уведомления покажет
+  /// сам LandingScreen (свой listener на том же PushService.pendingPush) —
+  /// открывать сайт в WebView только ради показа текста не нужно, сайт
+  /// откроется, если человек сам нажмёт ссылку внутри диалога.
   void _onPendingPush() {
     if (PushService.pendingPush.value == null) return;
     if (MainWebViewScreen.isOpen) return;
@@ -156,7 +167,6 @@ class _LombardAppState extends State<LombardApp> with WidgetsBindingObserver {
     final nav = navigatorKey.currentState;
     if (nav == null) return;
     nav.popUntil((route) => route.isFirst);
-    nav.push(MaterialPageRoute(builder: (_) => const MainWebViewScreen()));
   }
 
   /// Появилось обновление — показываем диалог поверх текущего экрана, каким бы
