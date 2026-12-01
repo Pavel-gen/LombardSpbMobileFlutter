@@ -15,7 +15,8 @@ with tempfile.TemporaryDirectory(prefix='lombard-ipa-verify-') as directory:
         assert archive.testzip() is None, 'Invalid IPA archive'
         for entry in archive.namelist():
             assert (root/entry).resolve().is_relative_to(root), 'Unsafe IPA path'
-        archive.extractall(root)
+    # ditto preserves executable permissions and framework symlinks on macOS.
+    subprocess.run(['ditto', '-x', '-k', str(ipa), str(root)], check=True)
     app, = (root/'Payload').glob('*.app')
     subprocess.run(['codesign', '--verify', '--deep', '--strict', '--verbose=2', str(app)], check=True)
     signed = subprocess.run(['codesign', '-d', '--entitlements', ':-', str(app)], capture_output=True, check=True)
