@@ -1,4 +1,4 @@
-name: iOS build
+name: iOS signed App Store build
 
 on:
   push:
@@ -29,26 +29,58 @@ jobs:
         run: flutter analyze --no-fatal-infos
       - name: Test
         run: flutter test
-      - name: Build iOS device application
+      - name: Install signing tools
+        run: |
+          pipx install codemagic-cli-tools==0.73.2
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+      - name: Configure Apple distribution signing
+        env:
+          IOS_P12_BASE64: ${{ secrets.LOMBARD_IOS_P12 }}
+          IOS_P12_PASSWORD: ${{ secrets.LOMBARD_IOS_P12_PASSWORD }}
+          IOS_PROFILE_BASE64: ${{ secrets.LOMBARD_IOS_PROFILE }}
+        run: |
+          python3 - <<'PY'
+          import os, base64
+          from pathlib import Path
+          temp = Path(os.environ['RUNNER_TEMP'])
+          assert all(os.environ.get(k) for k in ['IOS_P12_BASE64', 'IOS_P12_PASSWORD', 'IOS_PROFILE_BASE64']), 'Missing signing credentials'
+          (temp/'lombard-distribution.p12').write_bytes(base64.b64decode(os.environ['IOS_P12_BASE64']))
+          profiles = Path.home()/'Library/MobileDevice/Provisioning Profiles'
+          profiles.mkdir(parents=True, exist_ok=True)
+          (profiles/'lombard.mobileprovision').write_bytes(base64.b64decode(os.environ['IOS_PROFILE_BASE64']))
+          PY
+          SIGNING_KEYCHAIN="$RUNNER_TEMP/lombard-signing.keychain-db"
+          SIGNING_PASSWORD="$(uuidgen)"
+          echo "::add-mask::$SIGNING_PASSWORD"
+          security create-keychain -p "$SIGNING_PASSWORD" "$SIGNING_KEYCHAIN"
+          security set-keychain-settings -lut 21600 "$SIGNING_KEYCHAIN"
+          security unlock-keychain -p "$SIGNING_PASSWORD" "$SIGNING_KEYCHAIN"
+          security import "$RUNNER_TEMP/lombard-distribution.p12" -k "$SIGNING_KEYCHAIN" -P "$IOS_P12_PASSWORD" -T /usr/bin/codesign -T /usr/bin/security
+          curl --fail --silent --show-error https://www.apple.com/certificateauthority/AppleWWDRCAG3.cer -o "$RUNNER_TEMP/AppleWWDRCAG3.cer"
+          security import "$RUNNER_TEMP/AppleWWDRCAG3.cer" -k "$SIGNING_KEYCHAIN"
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$SIGNING_PASSWORD" "$SIGNING_KEYCHAIN"
+          security list-keychains -d user -s "$SIGNING_KEYCHAIN" "$HOME/Library/Keychains/login.keychain-db"
+          security default-keychain -d user -s "$SIGNING_KEYCHAIN"
+          xcode-project use-profiles --project ios/Runner.xcodeproj --export-options-plist "$RUNNER_TEMP/export_options.plist"
+      - name: Build signed App Store IPA
         run: |
           set -o pipefail
-          flutter build ios --release --no-codesign --build-number=16 2>&1 | tee ios-build.log
-      - name: Package unsigned iOS binary
+          flutter build ipa --release --build-number=16 --export-options-plist="$RUNNER_TEMP/export_options.plist" 2>&1 | tee ios-build.log
+      - name: Verify signature and production push entitlement
         run: |
-          mkdir -p releases/ios/Payload
-          cp -R build/ios/iphoneos/Runner.app releases/ios/Payload/
+          mkdir -p releases/ios
+          cp build/ios/ipa/*.ipa releases/ios/LombardSpb-2.1.0-16-APPSTORE-SIGNED.ipa
+          python3 tool/verify_ios_signature.py releases/ios/LombardSpb-2.1.0-16-APPSTORE-SIGNED.ipa
           cd releases/ios
-          ditto -c -k --sequesterRsrc --keepParent Payload LombardSpb-2.1.0-16-UNSIGNED.ipa
-          printf '%s\n' 'Unsigned device build. Requires Apple distribution signing and provisioning before TestFlight or installation.' > BUILD-STATUS.txt
-          shasum -a 256 LombardSpb-2.1.0-16-UNSIGNED.ipa > SHA256SUMS.txt
+          shasum -a 256 LombardSpb-2.1.0-16-APPSTORE-SIGNED.ipa > SHA256SUMS-SIGNED.txt
       - uses: actions/upload-artifact@v4
         if: success()
         with:
-          name: LombardSpb-iOS-unsigned
+          name: LombardSpb-iOS-AppStore-signed
           path: |
             releases/ios/*.ipa
-            releases/ios/BUILD-STATUS.txt
-            releases/ios/SHA256SUMS.txt
+            releases/ios/SIGNATURE-REPORT.json
+            releases/ios/SHA256SUMS-SIGNED.txt
           retention-days: 14
           if-no-files-found: error
       - uses: actions/upload-artifact@v4
@@ -57,3 +89,15 @@ jobs:
           name: ios-build-log
           path: ios-build.log
           if-no-files-found: ignore
+      - name: Remove temporary signing material
+        if: always()
+        run: |
+          security default-keychain -d user -s "$HOME/Library/Keychains/login.keychain-db" || true
+          security delete-keychain "$RUNNER_TEMP/lombard-signing.keychain-db" || true
+          python3 - <<'PY'
+          import os
+          from pathlib import Path
+          for name in ['lombard-distribution.p12', 'AppleWWDRCAG3.cer', 'export_options.plist']:
+              (Path(os.environ['RUNNER_TEMP'])/name).unlink(missing_ok=True)
+          (Path.home()/'Library/MobileDevice/Provisioning Profiles/lombard.mobileprovision').unlink(missing_ok=True)
+          PY
