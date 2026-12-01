@@ -14,6 +14,10 @@ jobs:
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
+      - name: Select Xcode 26 SDK required by workmanager_apple
+        run: |
+          sudo xcode-select --switch /Applications/Xcode_26.3.app/Contents/Developer
+          xcodebuild -version
       - uses: subosito/flutter-action@v2
         with:
           flutter-version: '3.47.1'
