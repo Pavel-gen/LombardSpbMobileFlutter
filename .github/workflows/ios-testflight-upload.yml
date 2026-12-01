@@ -1,0 +1,80 @@
+name: Upload signed iOS build to TestFlight
+
+on:
+  push:
+    branches: ['upload/testflight-*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  upload:
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Select Xcode
+        run: |
+          sudo xcode-select --switch /Applications/Xcode_26.3.app/Contents/Developer
+          xcodebuild -version
+      - name: Download verified signed IPA
+        uses: actions/download-artifact@v4
+        with:
+          name: LombardSpb-iOS-AppStore-signed
+          path: upload-package
+          run-id: 46616369387
+          github-token: ${{ github.token }}
+      - name: Verify artifact integrity
+        run: |
+          python3 - <<'PY'
+          import json, hashlib
+          from pathlib import Path
+          root = Path('upload-package')
+          report = json.loads((root/'SIGNATURE-REPORT.json').read_text())
+          ipa = root/'LombardSpb-2.1.0-16-APPSTORE-SIGNED.ipa'
+          assert report['signed'] and report['signature_verified_on_macos']
+          assert report['bundle_id'] == 'best.app.lombardspb'
+          assert report['aps_environment'] == 'production'
+          assert hashlib.sha256(ipa.read_bytes()).hexdigest() == report['sha256']
+          print('Verified signed iOS IPA 2.1.0+16')
+          PY
+      - name: Configure App Store Connect API key
+        env:
+          ASC_PRIVATE_KEY: ${{ secrets.LOMBARD_ASC_API_PRIVATE_KEY }}
+        run: |
+          python3 - <<'PY'
+          import os
+          from pathlib import Path
+          key = os.environ['ASC_PRIVATE_KEY']
+          assert 'BEGIN PRIVATE KEY' in key, 'App Store Connect API key missing'
+          folder = Path.home()/'.appstoreconnect/private_keys'
+          folder.mkdir(parents=True, exist_ok=True)
+          path = folder/'AuthKey_9CLQD47AGY.p8'
+          path.write_text(key)
+          path.chmod(0o600)
+          PY
+      - name: Upload to App Store Connect
+        run: |
+          set -o pipefail
+          xcrun altool --upload-app --type ios \
+            --file upload-package/LombardSpb-2.1.0-16-APPSTORE-SIGNED.ipa \
+            --apiKey 9CLQD47AGY \
+            --apiIssuer 15117dfd-83da-4ce8-99d0-a5b3c62c76a7 \
+            --output-format json 2>&1 | tee testflight-upload.log
+      - name: Save upload result
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: testflight-upload-log
+          path: testflight-upload.log
+          if-no-files-found: ignore
+          retention-days: 14
+      - name: Remove temporary API key
+        if: always()
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          (Path.home()/'.appstoreconnect/private_keys/AuthKey_9CLQD47AGY.p8').unlink(missing_ok=True)
+          PY
