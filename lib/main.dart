@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:io';
 import 'dart:ui';
 
 import 'package:flutter/foundation.dart';
@@ -29,63 +30,74 @@ void callbackDispatcher() {
 }
 
 Future<void> main() async {
-  runZonedGuarded(() async {
-    WidgetsFlutterBinding.ensureInitialized();
+  runZonedGuarded(
+    () async {
+      WidgetsFlutterBinding.ensureInitialized();
 
-    await AppLog.init();
+      await AppLog.init();
 
-    // Все необработанные ошибки Flutter и платформы — в журнал (и на сервер).
-    final prevOnError = FlutterError.onError;
-    FlutterError.onError = (details) {
-      unawaited(AppLog.event('flutter_error', {
-        'msg': details.exceptionAsString(),
-        'lib': details.library,
-        'stack': details.stack?.toString().split('\n').take(6).join(' | '),
-      }));
-      prevOnError?.call(details);
-    };
-    PlatformDispatcher.instance.onError = (error, stack) {
-      unawaited(AppLog.event('platform_error', {
-        'msg': error.toString(),
-        'stack': stack.toString().split('\n').take(6).join(' | '),
-      }));
-      return true;
-    };
+      // Все необработанные ошибки Flutter и платформы — в журнал (и на сервер).
+      final prevOnError = FlutterError.onError;
+      FlutterError.onError = (details) {
+        unawaited(
+          AppLog.event('flutter_error', {
+            'msg': details.exceptionAsString(),
+            'lib': details.library,
+            'stack': details.stack?.toString().split('\n').take(6).join(' | '),
+          }),
+        );
+        prevOnError?.call(details);
+      };
+      PlatformDispatcher.instance.onError = (error, stack) {
+        unawaited(
+          AppLog.event('platform_error', {
+            'msg': error.toString(),
+            'stack': stack.toString().split('\n').take(6).join(' | '),
+          }),
+        );
+        return true;
+      };
 
-    try {
-      await AnalyticsService.init();
-    } catch (e) {
-      unawaited(AppLog.event('analytics_init_fail', {'err': '$e'}));
-    }
-    try {
-      await PushService.init();
-    } catch (e) {
-      unawaited(AppLog.event('push_init_fail', {'err': '$e'}));
-    }
-    try {
-      await Workmanager().initialize(callbackDispatcher);
-      // Раз в сутки, даже если приложение не открывают: проверить токен и
-      // переотправить свежий на сервер. Не выполняется только если приложение
-      // именно force-stop / OEM заморозил.
-      await Workmanager().registerPeriodicTask(
-        'fcmTokenRefresh',
-        _bgTokenTask,
-        frequency: const Duration(hours: 24),
-        initialDelay: const Duration(minutes: 15),
-        constraints: Constraints(networkType: NetworkType.connected),
-        existingWorkPolicy: ExistingPeriodicWorkPolicy.keep,
-        backoffPolicy: BackoffPolicy.linear,
+      try {
+        await AnalyticsService.init();
+      } catch (e) {
+        unawaited(AppLog.event('analytics_init_fail', {'err': '$e'}));
+      }
+      try {
+        await PushService.init();
+      } catch (e) {
+        unawaited(AppLog.event('push_init_fail', {'err': '$e'}));
+      }
+      try {
+        if (Platform.isAndroid) {
+          await Workmanager().initialize(callbackDispatcher);
+          // Раз в сутки, даже если приложение не открывают: проверить токен и
+          // переотправить свежий на сервер. Не выполняется только если приложение
+          // именно force-stop / OEM заморозил.
+          await Workmanager().registerPeriodicTask(
+            'fcmTokenRefresh',
+            _bgTokenTask,
+            frequency: const Duration(hours: 24),
+            initialDelay: const Duration(minutes: 15),
+            constraints: Constraints(networkType: NetworkType.connected),
+            existingWorkPolicy: ExistingPeriodicWorkPolicy.keep,
+            backoffPolicy: BackoffPolicy.linear,
+          );
+        }
+      } catch (e) {
+        unawaited(AppLog.event('workmanager_init_fail', {'err': '$e'}));
+      }
+      runApp(const LombardApp());
+    },
+    (error, stack) {
+      unawaited(
+        AppLog.event('zone_error', {
+          'msg': error.toString(),
+          'stack': stack.toString().split('\n').take(6).join(' | '),
+        }),
       );
-    } catch (e) {
-      unawaited(AppLog.event('workmanager_init_fail', {'err': '$e'}));
-    }
-    runApp(const LombardApp());
-  }, (error, stack) {
-    unawaited(AppLog.event('zone_error', {
-      'msg': error.toString(),
-      'stack': stack.toString().split('\n').take(6).join(' | '),
-    }));
-  });
+    },
+  );
 }
 
 class LombardApp extends StatefulWidget {
@@ -201,8 +213,13 @@ const _seedColor = Color(0xFFB8860B);
 /// (в оригинале кнопки платформенные, без кастомных drawable) и одинаковая
 /// высота/шрифт, чтобы кнопки не расползались по стилю от экрана к экрану.
 ThemeData _buildTheme(Brightness brightness) {
-  final colorScheme = ColorScheme.fromSeed(seedColor: _seedColor, brightness: brightness);
-  const shape = RoundedRectangleBorder(borderRadius: BorderRadius.all(Radius.circular(6)));
+  final colorScheme = ColorScheme.fromSeed(
+    seedColor: _seedColor,
+    brightness: brightness,
+  );
+  const shape = RoundedRectangleBorder(
+    borderRadius: BorderRadius.all(Radius.circular(6)),
+  );
   const minSize = Size(double.infinity, 52);
   const textStyle = TextStyle(fontSize: 16);
 
@@ -210,10 +227,18 @@ ThemeData _buildTheme(Brightness brightness) {
     colorScheme: colorScheme,
     useMaterial3: true,
     elevatedButtonTheme: ElevatedButtonThemeData(
-      style: ElevatedButton.styleFrom(shape: shape, minimumSize: minSize, textStyle: textStyle),
+      style: ElevatedButton.styleFrom(
+        shape: shape,
+        minimumSize: minSize,
+        textStyle: textStyle,
+      ),
     ),
     outlinedButtonTheme: OutlinedButtonThemeData(
-      style: OutlinedButton.styleFrom(shape: shape, minimumSize: minSize, textStyle: textStyle),
+      style: OutlinedButton.styleFrom(
+        shape: shape,
+        minimumSize: minSize,
+        textStyle: textStyle,
+      ),
     ),
     textButtonTheme: TextButtonThemeData(
       style: TextButton.styleFrom(shape: shape),

@@ -1,0 +1,55 @@
+name: iOS build
+
+on:
+  push:
+    branches: ['build/ios-*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  ios:
+    runs-on: macos-15
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.47.1'
+          channel: stable
+          cache: true
+      - name: Resolve dependencies
+        run: flutter pub get
+      - name: Analyze
+        run: flutter analyze --no-fatal-infos
+      - name: Test
+        run: flutter test
+      - name: Build iOS device application
+        run: |
+          set -o pipefail
+          flutter build ios --release --no-codesign --build-number=16 2>&1 | tee ios-build.log
+      - name: Package unsigned iOS binary
+        run: |
+          mkdir -p releases/ios/Payload
+          cp -R build/ios/iphoneos/Runner.app releases/ios/Payload/
+          cd releases/ios
+          ditto -c -k --sequesterRsrc --keepParent Payload LombardSpb-2.1.0-16-UNSIGNED.ipa
+          printf '%s\n' 'Unsigned device build. Requires Apple distribution signing and provisioning before TestFlight or installation.' > BUILD-STATUS.txt
+          shasum -a 256 LombardSpb-2.1.0-16-UNSIGNED.ipa > SHA256SUMS.txt
+      - uses: actions/upload-artifact@v4
+        if: success()
+        with:
+          name: LombardSpb-iOS-unsigned
+          path: |
+            releases/ios/*.ipa
+            releases/ios/BUILD-STATUS.txt
+            releases/ios/SHA256SUMS.txt
+          retention-days: 14
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: ios-build-log
+          path: ios-build.log
+          if-no-files-found: ignore

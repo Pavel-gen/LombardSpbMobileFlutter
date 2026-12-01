@@ -1,4 +1,37 @@
 workflows:
+  ios-testflight:
+    name: iOS signed TestFlight build
+    max_build_duration: 60
+    instance_type: mac_mini_m2
+    environment:
+      flutter: 3.47.1
+      xcode: latest
+      ios_signing:
+        distribution_type: app_store
+        bundle_identifier: best.app.lombardspb
+      vars:
+        # Increase for each upload; must exceed previous App Store Connect builds.
+        IOS_BUILD_NUMBER: 16
+    scripts:
+      - name: Get Flutter packages
+        script: flutter pub get
+      - name: Analyze application
+        script: flutter analyze --no-fatal-infos
+      - name: Test application
+        script: flutter test
+      - name: Configure signing profiles
+        script: xcode-project use-profiles
+      - name: Build signed IPA
+        script: |
+          flutter build ipa --release \
+            --build-number="$IOS_BUILD_NUMBER" \
+            --export-options-plist=/Users/builder/export_options.plist
+    artifacts:
+      - build/ios/ipa/*.ipa
+      - build/ios/archive/*.xcarchive
+      - /tmp/xcodebuild_logs/*.log
+    # Builds an artifact only. Configure App Store Connect publishing in Codemagic
+    # after adding its API integration (this is a different key from the APNs key).
   ios-unsigned:
     name: iOS unsigned build (без Apple Developer Program)
     max_build_duration: 30

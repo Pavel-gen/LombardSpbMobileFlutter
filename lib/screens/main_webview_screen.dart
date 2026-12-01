@@ -33,17 +33,24 @@ class _MainWebViewScreenState extends State<MainWebViewScreen> {
   static const _pageLoadTimeout = Duration(seconds: 15);
   static const _homeUrl = 'https://lombard.center/';
 
-  /// https-хосты, которые ОБЯЗАНЫ открываться нативным приложением (СБП, банки),
-  /// а не рендериться в WebView — иначе оплата «зависает»/«невозможна».
-  /// `qr.nspk.ru` — универсальная ссылка СБП; она через app links должна отдать
-  /// управление приложению банка (Ozon Банк, Сбер, Т-Банк и т.д.).
-  bool _isBankHandoff(Uri uri) {
+  /// https-хосты, которые ОБЯЗАНЫ открываться нативным приложением/системным
+  /// браузером, а не рендериться в WebView.
+  /// - СБП/банки: иначе оплата «зависает»/«невозможна». `qr.nspk.ru` —
+  ///   универсальная ссылка СБП; она через app links должна отдать управление
+  ///   приложению банка (Ozon Банк, Сбер, Т-Банк и т.д.).
+  /// - RuStore/Google Play: страницы стора внутри встроенного WebView либо
+  ///   зависают, либо ведут себя нестабильно (тяжёлый JS, антибот-проверки на
+  ///   нестандартный UA) — снаружи, в системном браузере/приложении стора,
+  ///   грузятся штатно.
+  bool _isExternalHandoff(Uri uri) {
     final h = uri.host.toLowerCase();
     if (h == 'nspk.ru' || h.endsWith('.nspk.ru')) return true; // СБП
     if (h == 'sbp.ru' || h.endsWith('.sbp.ru')) return true;
     // Ozon: во время оплаты редирект уходит на finance.ozon.ru / ozon.ru —
     // это переход в приложение Ozon Банка, не контент нашего сайта.
     if (h == 'finance.ozon.ru' || h == 'ozon.ru' || h == 'www.ozon.ru') return true;
+    if (h == 'play.google.com') return true;
+    if (h == 'rustore.ru' || h == 'www.rustore.ru') return true;
     return false;
   }
 
@@ -81,6 +88,11 @@ class _MainWebViewScreenState extends State<MainWebViewScreen> {
             _controller.runJavaScript(
               'window.Android = window.Android || {};'
               'window.Android.isApp = function() { return true; };'
+              // Отличает новое Flutter-приложение от старого Kotlin: у того
+              // это нативный мост без такого флага, а не JS-инъекция, поэтому
+              // сайт может показывать баннер «обновите приложение» по
+              // умолчанию всем и прятать только при isFlutterApp === true.
+              'window.Android.isFlutterApp = function() { return true; };'
               '(function(){var o=window.open;window.open=function(u){'
               'if(u){try{window.location.href=String(u);}catch(e){}return null;}'
               'return o?o.apply(window,arguments):null;};})();',
@@ -151,7 +163,7 @@ class _MainWebViewScreenState extends State<MainWebViewScreen> {
     final isWeb = uri.scheme == 'http' || uri.scheme == 'https';
 
     if (isWeb) {
-      if (request.isMainFrame && _isBankHandoff(uri)) {
+      if (request.isMainFrame && _isExternalHandoff(uri)) {
         await _openExternally(uri);
         return NavigationDecision.prevent;
       }

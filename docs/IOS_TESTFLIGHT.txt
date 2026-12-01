@@ -1,0 +1,58 @@
+Подготовка iOS к TestFlight
+
+Идентификатор: best.app.lombardspb
+Firebase: lombardspb-a2919
+
+Что уже подготовлено в коде:
+- Darwin-настройки локальных уведомлений и delegate в AppDelegate.
+- APNs показывает уведомление в фоне, Flutter показывает локальное в foreground.
+- Нажатие на системное уведомление работает для background и cold start.
+- Восстановление записи истории при нажатии, включая Firebase test message без data.
+- Android Workmanager не запускается на iOS. Периодический iOS background task
+  не обещается; регистрация обновляется при запуске/возврате/смене токена.
+- Иконки iOS генерируются из assets/images/logo.png:
+  dart run flutter_launcher_icons
+
+Обязательная серверная часть (локальный репозиторий lombard-server):
+- public_html/api/fcm.php
+- public_html/api/_fcm_payload.php
+Оба файла нужно доставить на сервер вместе. В этой задаче деплой не выполнялся.
+APNs override добавлен к одиночной и массовой отправке. Android остаётся data-only.
+Тихий type=token_refresh не получает alert и sound.
+
+ACK и SMS:
+Политика SMS-подстраховки сохранена. iOS не гарантирует запуск background handler,
+поэтому показанный баннер может остаться без ACK до открытия приложения.
+В таком случае возможна SMS-догонка. Успех FCM не подменяется доказательством
+доставки. Отключать эту страховку до согласования бизнес-правила нельзя.
+
+Codemagic:
+1. В Apple Developer включить Push Notifications у best.app.lombardspb.
+2. Загрузить/получить Apple Distribution certificate с private key и App Store
+   provisioning profile для best.app.lombardspb в Codemagic Code signing identities.
+   Если профиль создавался до включения Push Notifications, пересоздать его.
+3. В профиле должно быть aps-environment=production. Значение development
+   в исходном Runner.entitlements само по себе не определяет среду TestFlight:
+   итоговые entitlements проверяются в подписанной IPA.
+4. Выбрать workflow ios-testflight. IOS_BUILD_NUMBER должен быть больше любого
+   уже загруженного номера. По умолчанию 16; увеличивать для каждой загрузки.
+5. Workflow делает подписанную IPA, но не публикует её автоматически.
+6. Для загрузки из Codemagic настроить отдельную интеграцию App Store Connect API
+   и publishing. APNs .p8 из Firebase для этого не подходит.
+   https://docs.codemagic.io/yaml-code-signing/signing-ios/
+   https://docs.codemagic.io/yaml-publishing/app-store-connect/
+7. После загрузки выбрать сборку в App Store Connect > TestFlight,
+   заполнить запрошенные сведения и добавить внутреннюю группу тестировщиков.
+
+Проверка на реальном iPhone:
+- Установить через TestFlight, проверить иконку и запуск, разрешить уведомления.
+- Подключить номер. В серверной регистрации должны быть ios-<версия> и FCM token.
+- Firebase test message на конкретный FCM token: проверить фон и нажатие.
+- Пуш с сервера с уникальным msg_id: foreground, background, locked screen,
+  cold start по нажатию, без второго баннера и с корректной историей.
+- Проверить отказ в разрешении, отключение/повторное подключение уведомлений,
+  офлайн/возврат сети, ACK и возможную SMS-догонку.
+- Проверить регрессию Android: один баннер, история, ACK, нажатие.
+
+Ограничение проверки: Windows не собирает и не запускает нативный iOS-код.
+Успешные Dart/PHP-тесты не заменяют macOS build и проверку на iPhone.

@@ -77,7 +77,8 @@ class PushService {
   /// как showPendingPushDialog() в оригинале.
   static final ValueNotifier<PendingPush?> pendingPush = ValueNotifier(null);
 
-  static final FlutterLocalNotificationsPlugin _local = FlutterLocalNotificationsPlugin();
+  static final FlutterLocalNotificationsPlugin _local =
+      FlutterLocalNotificationsPlugin();
   static bool _initialized = false;
 
   /// HTTP-клиент. В проде обычный, в тестах подменяется на MockClient.
@@ -93,6 +94,7 @@ class PushService {
     _inboxInProgress = false;
     _ackFlushInProgress = false;
     _lastTokenCycleMs = 0;
+    pendingPush.value = null;
     Prefs.markStale();
   }
 
@@ -103,10 +105,16 @@ class PushService {
 
   /// Тест-обёртки над приватными обработчиками.
   @visibleForTesting
-  static Future<void> debugHandleData(Map<String, dynamic> data, {String source = 'test'}) =>
-      _handleMessage(RemoteMessage(data: data), source: source);
+  static Future<void> debugHandleData(
+    Map<String, dynamic> data, {
+    String source = 'test',
+  }) => _handleMessage(RemoteMessage(data: data), source: source);
   @visibleForTesting
-  static Future<void> debugSendAck(String msgId, String source) => _enqueueAck(msgId, source);
+  static Future<void> debugSendAck(String msgId, String source) =>
+      _enqueueAck(msgId, source);
+  @visibleForTesting
+  static Future<void> debugOpenRemoteNotification(RemoteMessage message) =>
+      _onRemoteNotificationTapped(message);
 
   /// Последний успешно полученный FCM-токен в этой сессии. null — значит на
   /// устройстве токен ещё ни разу не сгенерировался (см. ensureToken()).
@@ -232,14 +240,22 @@ class PushService {
 
   static Future<void> init() async {
     if (_initialized) return;
-    _initialized = true;
 
-    await Firebase.initializeApp(options: DefaultFirebaseOptions.currentPlatform);
+    await Firebase.initializeApp(
+      options: DefaultFirebaseOptions.currentPlatform,
+    );
 
     // Иконка "весы" — как ic_stat_name.xml в оригинальном NativePushService.kt.
     const androidInit = AndroidInitializationSettings('@drawable/ic_stat_name');
     await _local.initialize(
-      settings: const InitializationSettings(android: androidInit),
+      settings: const InitializationSettings(
+        android: androidInit,
+        iOS: DarwinInitializationSettings(
+          requestAlertPermission: false,
+          requestBadgePermission: false,
+          requestSoundPermission: false,
+        ),
+      ),
       onDidReceiveNotificationResponse: _onLocalNotificationTapped,
     );
 
@@ -250,11 +266,27 @@ class PushService {
       importance: Importance.high,
     );
     await _local
-        .resolvePlatformSpecificImplementation<AndroidFlutterLocalNotificationsPlugin>()
+        .resolvePlatformSpecificImplementation<
+          AndroidFlutterLocalNotificationsPlugin
+        >()
         ?.createNotificationChannel(channel);
 
     FirebaseMessaging.onMessage.listen(_handleForegroundMessage);
     FirebaseMessaging.onBackgroundMessage(firebaseMessagingBackgroundHandler);
+    // Foreground messages are shown locally; APNs presents background alerts.
+    if (Platform.isIOS) {
+      await FirebaseMessaging.instance
+          .setForegroundNotificationPresentationOptions(
+            alert: false,
+            badge: false,
+            sound: false,
+          );
+    }
+    FirebaseMessaging.onMessageOpenedApp.listen(_onRemoteNotificationTapped);
+    final initialMessage = await FirebaseMessaging.instance.getInitialMessage();
+    if (initialMessage != null) {
+      await _onRemoteNotificationTapped(initialMessage);
+    }
     FirebaseMessaging.instance.onTokenRefresh.listen((token) {
       _log('onTokenRefresh: ${_short(token)}');
       unawaited(AppLog.event('token_refresh', {'tok': _short(token)}));
@@ -266,7 +298,8 @@ class PushService {
     // пока процесс был полностью убит — payload сюда прилетает отдельно от FCM.
     final launchDetails = await _local.getNotificationAppLaunchDetails();
     final launchPayload = launchDetails?.notificationResponse?.payload;
-    if (launchDetails?.didNotificationLaunchApp == true && launchPayload != null) {
+    if (launchDetails?.didNotificationLaunchApp == true &&
+        launchPayload != null) {
       _setPendingPushFromPayload(launchPayload);
     }
 
@@ -274,7 +307,13 @@ class PushService {
     // нет токена → новый цикл попыток; токен есть, но не ушёл → повторный POST.
     _connSub ??= Connectivity().onConnectivityChanged.listen((results) {
       final online = !results.contains(ConnectivityResult.none);
-      unawaited(AppLog.event('net', {'online': online, 'has_token': _lastToken != null, 'sent_ok': _tokenSentOk}));
+      unawaited(
+        AppLog.event('net', {
+          'online': online,
+          'has_token': _lastToken != null,
+          'sent_ok': _tokenSentOk,
+        }),
+      );
       if (!online) return;
       if (_lastToken == null) {
         retryTokenIfMissing();
@@ -290,6 +329,7 @@ class PushService {
     // Разрешение и получение токена НЕ ждём здесь — иначе холодный старт
     // блокируется на устройствах с медленным/недоступным FCM (см. коммит
     // "fix startup hang on push init failure"). Всё уходит в фон.
+    _initialized = true;
     unawaited(_bootstrapMessaging());
   }
 
@@ -308,7 +348,11 @@ class PushService {
       try {
         final settings = await FirebaseMessaging.instance.requestPermission();
         _log('permission: ${settings.authorizationStatus.name}');
-        unawaited(AppLog.event('permission', {'status': settings.authorizationStatus.name}));
+        unawaited(
+          AppLog.event('permission', {
+            'status': settings.authorizationStatus.name,
+          }),
+        );
       } catch (e) {
         _log('requestPermission failed: $e');
         unawaited(AppLog.event('permission_fail', {'err': '$e'}));
@@ -316,7 +360,9 @@ class PushService {
     }
     await ensureToken();
     if (optedOut) {
-      _log('bootstrap: opted out — token kept local, server registration skipped');
+      _log(
+        'bootstrap: opted out — token kept local, server registration skipped',
+      );
       return;
     }
     // после получения токена — сверить привязку номера с сервером
@@ -353,21 +399,31 @@ class PushService {
           if (Platform.isIOS) {
             await _ensureApnsToken();
           }
-          final token = await FirebaseMessaging.instance
-              .getToken()
-              .timeout(const Duration(seconds: 30));
+          final token = await FirebaseMessaging.instance.getToken().timeout(
+            const Duration(seconds: 30),
+          );
           if (token != null && token.isNotEmpty) {
             _log('token acquired on attempt $attempt: ${_short(token)}');
-            unawaited(AppLog.event('token_ok', {'attempt': attempt, 'tok': _short(token)}));
+            unawaited(
+              AppLog.event('token_ok', {
+                'attempt': attempt,
+                'tok': _short(token),
+              }),
+            );
             _lastToken = token;
             await _sendTokenToServer(token);
             if (attempt > 0) {
               unawaited(AppLog.event('token_recovered', {'attempt': attempt}));
               // Токен в итоге получили, но не с первой попытки — фиксируем,
               // чтобы на сервере было видно "проблемные, но рабочие" устройства.
-              unawaited(_reportDiagnostics(
-                await _collectDiagnostics(attempt: attempt, note: 'recovered'),
-              ));
+              unawaited(
+                _reportDiagnostics(
+                  await _collectDiagnostics(
+                    attempt: attempt,
+                    note: 'recovered',
+                  ),
+                ),
+              );
             }
             return token;
           }
@@ -381,19 +437,29 @@ class PushService {
         }
 
         _log('token attempt $attempt failed: $failure');
-        unawaited(AppLog.event('token_fail', {'attempt': attempt, 'err': '$failure'}));
-        unawaited(_reportDiagnostics(await _collectDiagnostics(
-          attempt: attempt,
-          error: failure,
-          stack: failureStack,
-        )));
+        unawaited(
+          AppLog.event('token_fail', {'attempt': attempt, 'err': '$failure'}),
+        );
+        unawaited(
+          _reportDiagnostics(
+            await _collectDiagnostics(
+              attempt: attempt,
+              error: failure,
+              stack: failureStack,
+            ),
+          ),
+        );
 
         if (attempt < _retryDelays.length) {
           await Future.delayed(_retryDelays[attempt]);
         }
       }
-      _log('token could NOT be acquired after ${_retryDelays.length + 1} attempts');
-      unawaited(AppLog.event('token_giveup', {'attempts': _retryDelays.length + 1}));
+      _log(
+        'token could NOT be acquired after ${_retryDelays.length + 1} attempts',
+      );
+      unawaited(
+        AppLog.event('token_giveup', {'attempts': _retryDelays.length + 1}),
+      );
       return null;
     } finally {
       _tokenInProgress = false;
@@ -456,7 +522,10 @@ class PushService {
           .post(
             Uri.parse(_bindStatusEndpoint),
             headers: {'Content-Type': 'application/json'},
-            body: jsonEncode({'device_uuid': deviceId, if (_lastToken != null) 'token': _lastToken}),
+            body: jsonEncode({
+              'device_uuid': deviceId,
+              if (_lastToken != null) 'token': _lastToken,
+            }),
           )
           .timeout(const Duration(seconds: 10));
       if (resp.statusCode != 200) return false;
@@ -475,12 +544,14 @@ class PushService {
       final serverBound = j['bound'] == true;
       final uid = (j['user_id'] as String?)?.trim() ?? '';
       final bound = serverBound && uid.isNotEmpty;
-      unawaited(AppLog.event('bind_status', {
-        'server_bound': serverBound,
-        'has_user_id': uid.isNotEmpty,
-        'push_enabled': j['push_enabled'] == true,
-        'local_verified': alreadyVerified,
-      }));
+      unawaited(
+        AppLog.event('bind_status', {
+          'server_bound': serverBound,
+          'has_user_id': uid.isNotEmpty,
+          'push_enabled': j['push_enabled'] == true,
+          'local_verified': alreadyVerified,
+        }),
+      );
 
       // Сервер помнит привязку, но получателем устройство НЕ числится
       // (`push_enabled:false` — строка погашена или token пуст). Это не
@@ -495,7 +566,9 @@ class PushService {
       // Проверяем ДО выхода по `!bound`: лечить надо и тот случай, когда
       // локально всё «подключено» и восстанавливать нечего.
       if (serverBound && j['push_enabled'] != true) {
-        unawaited(AppLog.event('push_channel_heal', {'has_token': _lastToken != null}));
+        unawaited(
+          AppLog.event('push_channel_heal', {'has_token': _lastToken != null}),
+        );
         // Без токена это no-op — его добудет обычный цикл (bootstrap /
         // retryTokenIfMissing), и регистрация уйдёт оттуда.
         unawaited(refreshServerRegistration());
@@ -564,8 +637,12 @@ class PushService {
       final sinceId = prefs.getInt('inbox_last_id') ?? 0;
 
       final resp = await httpClient
-          .get(Uri.parse('$_inboxEndpoint?user_id=${Uri.encodeComponent(userId)}'
-              '&device_uuid=${Uri.encodeComponent(deviceId)}&since_id=$sinceId&limit=100'))
+          .get(
+            Uri.parse(
+              '$_inboxEndpoint?user_id=${Uri.encodeComponent(userId)}'
+              '&device_uuid=${Uri.encodeComponent(deviceId)}&since_id=$sinceId&limit=100',
+            ),
+          )
           .timeout(const Duration(seconds: 12));
       if (resp.statusCode != 200) return;
 
@@ -590,14 +667,28 @@ class PushService {
       if (lastId > sinceId) {
         await prefs.setInt('inbox_last_id', lastId);
         // подтвердим серверу, что забрали
-        unawaited(httpClient
-            .post(Uri.parse(_inboxEndpoint),
+        unawaited(
+          httpClient
+              .post(
+                Uri.parse(_inboxEndpoint),
                 headers: {'Content-Type': 'application/json'},
-                body: jsonEncode({'user_id': userId, 'device_uuid': deviceId, 'last_id': lastId}))
-            .timeout(const Duration(seconds: 8))
-            .catchError((_) => http.Response('', 0)));
+                body: jsonEncode({
+                  'user_id': userId,
+                  'device_uuid': deviceId,
+                  'last_id': lastId,
+                }),
+              )
+              .timeout(const Duration(seconds: 8))
+              .catchError((_) => http.Response('', 0)),
+        );
       }
-      unawaited(AppLog.event('inbox_sync', {'got': items.length, 'added': added, 'last_id': lastId}));
+      unawaited(
+        AppLog.event('inbox_sync', {
+          'got': items.length,
+          'added': added,
+          'last_id': lastId,
+        }),
+      );
     } catch (e) {
       unawaited(AppLog.event('inbox_sync_fail', {'err': '$e'}));
     } finally {
@@ -611,7 +702,9 @@ class PushService {
   @pragma('vm:entry-point')
   static Future<void> runBackgroundTokenSync() async {
     try {
-      await Firebase.initializeApp(options: DefaultFirebaseOptions.currentPlatform);
+      await Firebase.initializeApp(
+        options: DefaultFirebaseOptions.currentPlatform,
+      );
     } catch (_) {}
     try {
       await FirebaseMessaging.instance.setAutoInitEnabled(true);
@@ -624,19 +717,30 @@ class PushService {
     }
     try {
       if (Platform.isIOS) await _ensureApnsToken();
-      final token = await FirebaseMessaging.instance
-          .getToken()
-          .timeout(const Duration(seconds: 30));
+      final token = await FirebaseMessaging.instance.getToken().timeout(
+        const Duration(seconds: 30),
+      );
       if (token != null && token.isNotEmpty) {
         _lastToken = token;
         await _sendTokenToServer(token);
       } else {
-        await _reportDiagnostics(await _collectDiagnostics(
-            attempt: -1, error: 'bg: token_null', note: 'bg_worker'));
+        await _reportDiagnostics(
+          await _collectDiagnostics(
+            attempt: -1,
+            error: 'bg: token_null',
+            note: 'bg_worker',
+          ),
+        );
       }
     } catch (e, s) {
-      await _reportDiagnostics(await _collectDiagnostics(
-          attempt: -1, error: e, stack: s, note: 'bg_worker'));
+      await _reportDiagnostics(
+        await _collectDiagnostics(
+          attempt: -1,
+          error: e,
+          stack: s,
+          note: 'bg_worker',
+        ),
+      );
     }
     // Сверить привязку с сервером и, если восстановилась (prefs стёрли, а
     // приложение так и не открывали) — до-зарегистрировать токен уже с user_id.
@@ -665,7 +769,7 @@ class PushService {
   static const _tokenCycleCooldown = Duration(minutes: 30);
 
   /// На iOS getToken() бросает исключение, пока не получен APNS-токен —
-  /// ждём его до ~6 секунд, потом пробуем всё равно.
+  /// ждём его до ~6 секунд; затем внешний цикл повторяет попытку.
   static Future<void> _ensureApnsToken() async {
     for (var i = 0; i < 3; i++) {
       try {
@@ -676,6 +780,9 @@ class PushService {
       }
       await Future.delayed(const Duration(seconds: 2));
     }
+    throw StateError(
+      'APNs token unavailable: check signing and Push Notifications capability',
+    );
   }
 
   static Future<Map<String, dynamic>> _collectDiagnostics({
@@ -688,7 +795,7 @@ class PushService {
       'stage': 'fcm_token',
       'attempt': attempt,
       'ts': DateTime.now().toUtc().toIso8601String(),
-      if (note != null) 'note': note,
+      'note': ?note,
       'app_source': 'flutter',
     };
 
@@ -725,8 +832,9 @@ class PushService {
         map['is_physical_device'] = a.isPhysicalDevice;
         map['supported_abis'] = a.supportedAbis;
         // Есть ли на устройстве Google-сервисы вообще (дешёвый признак).
-        map['has_gms_feature'] =
-            a.systemFeatures.any((f) => f.startsWith('com.google.android'));
+        map['has_gms_feature'] = a.systemFeatures.any(
+          (f) => f.startsWith('com.google.android'),
+        );
         // Точный статус Google Play Services — главный ответ на вопрос
         // "почему не генерируется токен": serviceMissing / serviceDisabled /
         // serviceVersionUpdateRequired / serviceInvalid / serviceUpdating / success.
@@ -742,7 +850,8 @@ class PushService {
     } catch (_) {}
 
     try {
-      final settings = await FirebaseMessaging.instance.getNotificationSettings();
+      final settings = await FirebaseMessaging.instance
+          .getNotificationSettings();
       map['authorization_status'] = settings.authorizationStatus.name;
     } catch (_) {}
     try {
@@ -816,7 +925,10 @@ class PushService {
   static Future<void> _handleForegroundMessage(RemoteMessage message) =>
       _handleMessage(message, source: 'foreground');
 
-  static Future<void> _handleMessage(RemoteMessage message, {String source = 'background'}) async {
+  static Future<void> _handleMessage(
+    RemoteMessage message, {
+    String source = 'background',
+  }) async {
     final data = message.data;
 
     // Тихий служебный пуш от сервера (push-refresh-ping.php): просто
@@ -842,28 +954,57 @@ class PushService {
       unawaited(ensureToken(force: true));
     }
 
-    final title = data['title'] as String? ?? 'Уведомление';
-    final body = data['body'] as String? ?? '';
+    final title =
+        data['title'] as String? ??
+        message.notification?.title ??
+        'Уведомление';
+    final body = data['body'] as String? ?? message.notification?.body ?? '';
     final link = data['link'] as String? ?? 'https://lombard.center/';
     final msgId = data['msg_id'] as String? ?? '';
 
-    unawaited(AppLog.event('push_received', {'msg_id': msgId, 'source': source}));
+    unawaited(
+      AppLog.event('push_received', {'msg_id': msgId, 'source': source}),
+    );
 
     // Ставим подтверждение доставки в очередь и шлём СРАЗУ, до показа
     // уведомления. Если POST не пройдёт (обрыв связи в момент приёма) —
     // подтверждение останется в очереди и уйдёт при следующем старте /
     // возврате в приложение / появлении сети / syncInbox / фоновом воркере.
-    unawaited(_enqueueAck(msgId, source));
+    final ack = _enqueueAck(msgId, source);
 
-    final id = await PushStorage.addPush(title: title, body: body, link: link, msgId: msgId);
-    if (id.isEmpty) return; // дубль (msg_id уже в истории) — уведомление не повторяем
+    final id = await PushStorage.addPush(
+      title: title,
+      body: body,
+      link: link,
+      msgId: msgId,
+    );
+    if (id.isEmpty) {
+      await ack;
+      return; // дубль (msg_id уже в истории) — уведомление не повторяем
+    }
+    // iOS already presents the APNs alert in the background. Showing another
+    // local notification here would duplicate the banner and sound.
+    if (Platform.isIOS &&
+        source == 'background' &&
+        message.notification != null) {
+      await ack;
+      return;
+    }
     try {
-      await _showLocalNotification(id: id, title: title, body: body, link: link, msgId: msgId);
+      await _showLocalNotification(
+        id: id,
+        title: title,
+        body: body,
+        link: link,
+        msgId: msgId,
+      );
     } catch (e) {
       // Сбой показа уведомления не должен терять ack и запись в истории.
       _log('showLocalNotification failed: $e');
       unawaited(AppLog.event('notif_show_fail', {'err': '$e'}));
     }
+    // Keep the background handler alive until the persisted ACK attempt finishes.
+    await ack;
   }
 
   static Future<void> _showLocalNotification({
@@ -888,7 +1029,15 @@ class PushService {
       // поэтому разметку `[слово](адрес)` показываем как обычное слово.
       // В payload уходит исходный текст — диалог сделает ссылку кликабельной.
       body: stripLinkMarkup(body),
-      notificationDetails: const NotificationDetails(android: details),
+      notificationDetails: const NotificationDetails(
+        android: details,
+        iOS: DarwinNotificationDetails(
+          presentAlert: true,
+          presentBanner: true,
+          presentList: true,
+          presentSound: true,
+        ),
+      ),
       payload: jsonEncode({
         'id': id,
         'title': title,
@@ -903,6 +1052,43 @@ class PushService {
     final payload = response.payload;
     if (payload == null) return;
     _setPendingPushFromPayload(payload);
+  }
+
+  static Future<void> _onRemoteNotificationTapped(RemoteMessage message) async {
+    if (isTokenRefreshPing(message.data)) return;
+    final data = message.data;
+    final title =
+        data['title'] as String? ??
+        message.notification?.title ??
+        'Уведомление';
+    final body = data['body'] as String? ?? message.notification?.body ?? '';
+    final link = data['link'] as String? ?? 'https://lombard.center/';
+    final msgId = data['msg_id'] as String? ?? '';
+    // A background alert may have been displayed without running Dart.
+    var id = await PushStorage.addPush(
+      title: title,
+      body: body,
+      link: link,
+      msgId: msgId,
+    );
+    if (id.isEmpty && msgId.isNotEmpty) {
+      final history = await PushStorage.getAll();
+      for (final item in history) {
+        if (item.msgId == msgId) {
+          id = item.id;
+          break;
+        }
+      }
+    }
+    pendingPush.value = PendingPush(
+      id: id,
+      title: title,
+      body: body,
+      link: link,
+      msgId: msgId,
+    );
+    // Network retries must not delay launching the UI from a notification.
+    unawaited(_enqueueAck(msgId, 'tap'));
   }
 
   static void _setPendingPushFromPayload(String payload) {
@@ -927,11 +1113,13 @@ class PushService {
   // приёма пуша = потерянный ack → сервер считает «не доставлено» и шлёт
   // лишнюю SMS (а раньше ещё и «замок» на 7 дней).
 
-  static const _ackedKey = 'acked_msg_ids';       // успешно подтверждённые (дедуп)
+  static const _ackedKey = 'acked_msg_ids'; // успешно подтверждённые (дедуп)
   static const _ackedMax = 300;
-  static const _pendingAckKey = 'pending_acks';   // ждут отправки: "<msgId>#<source>"
+  static const _pendingAckKey =
+      'pending_acks'; // ждут отправки: "<msgId>#<source>"
   static const _pendingAckMax = 200;
-  static const _ackSep = '#'; // msgId — hex, source — слово; '#' в них не встречается
+  static const _ackSep =
+      '#'; // msgId — hex, source — слово; '#' в них не встречается
   static bool _ackFlushInProgress = false;
 
   /// Поставить подтверждение в очередь и сразу попытаться отправить.
@@ -976,7 +1164,9 @@ class PushService {
       }
       await p.setStringList(_pendingAckKey, keep);
       if (sent > 0 || keep.isNotEmpty) {
-        unawaited(AppLog.event('ack_flush', {'sent': sent, 'pending': keep.length}));
+        unawaited(
+          AppLog.event('ack_flush', {'sent': sent, 'pending': keep.length}),
+        );
       }
     } catch (e) {
       _log('flushPendingAcks failed: $e');
@@ -994,7 +1184,11 @@ class PushService {
   /// почему-то не дошла или запись в журнале не нашлась, доказательство
   /// пропадало впустую. С `device_uuid` сервер помечает строку устройства
   /// напрямую — независимо от того, сработала ли остальная цепочка.
-  static Future<bool> _postAck(String msgId, String source, String deviceUuid) async {
+  static Future<bool> _postAck(
+    String msgId,
+    String source,
+    String deviceUuid,
+  ) async {
     for (var attempt = 0; attempt < 2; attempt++) {
       try {
         final r = await httpClient
@@ -1011,7 +1205,13 @@ class PushService {
             .timeout(const Duration(seconds: 8));
         if (r.statusCode >= 200 && r.statusCode < 300) {
           _log('ack ok $msgId ($source)');
-          unawaited(AppLog.event('ack_ok', {'msg_id': msgId, 'src': source, 'try': attempt}));
+          unawaited(
+            AppLog.event('ack_ok', {
+              'msg_id': msgId,
+              'src': source,
+              'try': attempt,
+            }),
+          );
           return true;
         }
         _log('ack $msgId: HTTP ${r.statusCode}');
@@ -1020,7 +1220,9 @@ class PushService {
       }
       if (attempt == 0) await Future.delayed(const Duration(seconds: 2));
     }
-    unawaited(AppLog.event('ack_retry_later', {'msg_id': msgId, 'src': source}));
+    unawaited(
+      AppLog.event('ack_retry_later', {'msg_id': msgId, 'src': source}),
+    );
     return false;
   }
 
@@ -1059,7 +1261,10 @@ class PushService {
     } catch (_) {}
   }
 
-  static Future<void> _sendTokenToServer(String token, {bool justBound = false}) async {
+  static Future<void> _sendTokenToServer(
+    String token, {
+    bool justBound = false,
+  }) async {
     // ЕДИНСТВЕННАЯ точка, где отписка блокирует регистрацию. Сюда сходятся все
     // пути (ensureToken, onTokenRefresh, возврат сети, refreshServerRegistration,
     // фоновый воркер), поэтому гейт стоит здесь, а не на получении токена:
@@ -1134,7 +1339,12 @@ class PushService {
       );
       _tokenSentOk = response.statusCode >= 200 && response.statusCode < 300;
       _log('token sent to server: HTTP ${response.statusCode}');
-      unawaited(AppLog.event('token_sent', {'http': response.statusCode, 'has_user': userId.isNotEmpty}));
+      unawaited(
+        AppLog.event('token_sent', {
+          'http': response.statusCode,
+          'has_user': userId.isNotEmpty,
+        }),
+      );
 
       // Сервер помнит отписку, а мы её забыли (переустановка / очистка данных /
       // OEM-чистка префов). Согласие хранится на сервере, локальный флаг — лишь
@@ -1145,7 +1355,9 @@ class PushService {
       }
     } catch (e) {
       _tokenSentOk = false;
-      _log('failed to send token: $e (повторим при возврате сети / на след. старте)');
+      _log(
+        'failed to send token: $e (повторим при возврате сети / на след. старте)',
+      );
       unawaited(AppLog.event('token_send_fail', {'err': '$e'}));
     }
   }
@@ -1154,7 +1366,9 @@ class PushService {
   /// уведомления. Сервер по этому запросу должен удалить токен и вызвать
   /// 1С setpush(operation=0). Локально удаляем токен в FCM, чтобы устройство
   /// перестало числиться получателем. См. docs/PUSH_BACKEND.md.
-  static Future<void> unregisterToken({String reason = 'user_disconnect'}) async {
+  static Future<void> unregisterToken({
+    String reason = 'user_disconnect',
+  }) async {
     unawaited(AppLog.event('disconnect', {'reason': reason}));
     // Флаг ставим ПЕРВЫМ делом, до сетевых вызовов: если запрос к серверу
     // зависнет и пользователь тем временем свернёт/развернёт приложение,
@@ -1163,8 +1377,11 @@ class PushService {
       await (await Prefs.instance()).setBool(_optOutKey, true);
     } catch (_) {}
     try {
-      final token = _lastToken ??
-          await FirebaseMessaging.instance.getToken().timeout(const Duration(seconds: 10));
+      final token =
+          _lastToken ??
+          await FirebaseMessaging.instance.getToken().timeout(
+            const Duration(seconds: 10),
+          );
       final deviceId = await resolveDeviceId();
       final prefs = await Prefs.instance();
       final userId = prefs.getString('verified_user_id') ?? '';
@@ -1207,6 +1424,6 @@ class PushService {
 /// для обработки пушей, когда приложение свёрнуто/закрыто (headless-изолят).
 @pragma('vm:entry-point')
 Future<void> firebaseMessagingBackgroundHandler(RemoteMessage message) async {
-  await Firebase.initializeApp();
+  await Firebase.initializeApp(options: DefaultFirebaseOptions.currentPlatform);
   await PushService._handleMessage(message, source: 'background');
 }
