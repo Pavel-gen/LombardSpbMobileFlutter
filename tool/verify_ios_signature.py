@@ -10,7 +10,7 @@ from pathlib import Path
 
 ipa = Path(sys.argv[1]).resolve()
 with tempfile.TemporaryDirectory(prefix='lombard-ipa-verify-') as directory:
-    root = Path(directory)
+    root = Path(directory).resolve()
     with zipfile.ZipFile(ipa) as archive:
         assert archive.testzip() is None, 'Invalid IPA archive'
         for entry in archive.namelist():
