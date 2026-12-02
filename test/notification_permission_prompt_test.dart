@@ -98,6 +98,28 @@ void main() {
     controller.dispose();
   });
 
+  iosTest('native refusal is not followed by a Settings dialog on resume', (
+    tester,
+  ) async {
+    var status = AuthorizationStatus.notDetermined;
+    var nativeCalls = 0;
+    final controller = NotificationPermissionController(
+      readStatus: () async => status,
+      requestStatus: () async {
+        nativeCalls++;
+        return status = AuthorizationStatus.denied;
+      },
+      isForeground: () => true,
+      log: (_, _) {},
+    );
+    await showPrompt(tester, controller);
+    await tester.tap(find.text('Start'));
+    await tester.pumpAndSettle();
+    expect(nativeCalls, 1);
+    expect(find.byType(AlertDialog), findsNothing);
+    controller.dispose();
+  });
+
   iosTest('old intro flag does not suppress the first native request', (
     tester,
   ) async {

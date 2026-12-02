@@ -53,9 +53,14 @@ Future<void> showIosNotificationPermissionPrompt(
     if (!denied) {
       // Ask iOS directly once the screen is ready. An old intro preference must
       // not suppress a native request that has never happened.
-      await permissions.request(
+      final result = await permissions.request(
         source: force ? 'notifications_action' : 'first_screen',
       );
+      // Respect a refusal in the system dialog; do not follow it immediately
+      // with a second dialog offering Settings when the app resumes.
+      if (result == AuthorizationStatus.denied) {
+        await prefs.setBool(_introShownKey, true);
+      }
       return;
     }
     if (!force && (prefs.getBool(_introShownKey) ?? false)) return;
