@@ -122,6 +122,40 @@ void main() {
     controller.dispose();
   });
 
+  iosTest('interrupted Enable action remains eligible for a later prompt', (
+    tester,
+  ) async {
+    var active = true;
+    var nativeCalls = 0;
+    final controller = NotificationPermissionController(
+      readStatus: () async => AuthorizationStatus.notDetermined,
+      requestStatus: () async {
+        nativeCalls++;
+        return AuthorizationStatus.authorized;
+      },
+      isForeground: () => active,
+      log: (_, _) {},
+    );
+    await showPrompt(tester, controller);
+    active = false;
+    await tester.tap(find.text('Включить'));
+    await tester.pumpAndSettle();
+    expect(nativeCalls, 0);
+    expect(
+      (await SharedPreferences.getInstance()).getBool(
+        'ios_notification_intro_shown',
+      ),
+      isFalse,
+    );
+    active = true;
+    await tester.tap(find.text('Start'));
+    await tester.pumpAndSettle();
+    expect(find.text('Включить уведомления?'), findsOneWidget);
+    await tester.tap(find.text('Позже'));
+    await tester.pumpAndSettle();
+    controller.dispose();
+  });
+
   iosTest('inactive application does not display a permission dialog', (
     tester,
   ) async {

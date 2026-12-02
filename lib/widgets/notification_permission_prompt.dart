@@ -75,9 +75,16 @@ Future<void> showIosNotificationPermissionPrompt(
         ],
       ),
     );
-    await prefs.setBool(_introShownKey, true);
-    if (enabled != true || !canShow()) return;
+    if (enabled != true) {
+      await prefs.setBool(_introShownKey, true);
+      return;
+    }
+    if (!canShow()) {
+      await prefs.setBool(_introShownKey, false);
+      return;
+    }
     if (denied) {
+      await prefs.setBool(_introShownKey, true);
       final opened = await (openSettings ?? openNotificationSettings)();
       if (!opened && context.mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
@@ -89,7 +96,10 @@ Future<void> showIosNotificationPermissionPrompt(
         );
       }
     } else {
-      await permissions.request(source: 'enable_button');
+      final result = await permissions.request(source: 'enable_button');
+      // If the app lost focus or native initialization failed, retry the intro
+      // on resume instead of silently recording a request that never happened.
+      await prefs.setBool(_introShownKey, result != null);
     }
   } finally {
     _promptOpen = false;
