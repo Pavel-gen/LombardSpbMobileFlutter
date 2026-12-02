@@ -10,14 +10,15 @@ permissions:
 
 jobs:
   ios:
-    runs-on: macos-15
+    runs-on: xcode-27
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
-      - name: Select Xcode 26 SDK required by workmanager_apple
+      - name: Select stable Xcode 27.2 and verify SDK
         run: |
-          sudo xcode-select --switch /Applications/Xcode_26.3.app/Contents/Developer
+          sudo xcode-select --switch /Applications/Xcode_27.2.app/Contents/Developer
           xcodebuild -version
+          test "$(xcrun --sdk iphoneos --show-sdk-version)" = "27.2"
       - uses: subosito/flutter-action@v2
         with:
           flutter-version: '3.47.1'
@@ -66,14 +67,14 @@ jobs:
         id: build
         run: |
           set -o pipefail
-          flutter build ipa --release --build-number=18 --export-options-plist="$RUNNER_TEMP/export_options.plist" 2>&1 | tee ios-build.log
+          flutter build ipa --release --build-number=19 --export-options-plist="$RUNNER_TEMP/export_options.plist" 2>&1 | tee ios-build.log
       - name: Verify signature and production push entitlement
         run: |
           mkdir -p releases/ios
-          cp build/ios/ipa/*.ipa releases/ios/LombardSpb-2.1.0-18-APPSTORE-SIGNED.ipa
-          python3 tool/verify_ios_signature.py releases/ios/LombardSpb-2.1.0-18-APPSTORE-SIGNED.ipa 18
+          cp build/ios/ipa/*.ipa releases/ios/LombardSpb-2.1.0-19-APPSTORE-SIGNED.ipa
+          python3 tool/verify_ios_signature.py releases/ios/LombardSpb-2.1.0-19-APPSTORE-SIGNED.ipa 19 27.2
           cd releases/ios
-          shasum -a 256 LombardSpb-2.1.0-18-APPSTORE-SIGNED.ipa > SHA256SUMS-SIGNED.txt
+          shasum -a 256 LombardSpb-2.1.0-19-APPSTORE-SIGNED.ipa > SHA256SUMS-SIGNED.txt
       - uses: actions/upload-artifact@v4
         if: always() && steps.build.outcome == 'success'
         with:

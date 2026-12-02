@@ -10,6 +10,7 @@ from pathlib import Path
 
 ipa = Path(sys.argv[1]).resolve()
 expected_build = sys.argv[2] if len(sys.argv) > 2 else '16'
+expected_sdk = sys.argv[3] if len(sys.argv) > 3 else None
 with tempfile.TemporaryDirectory(prefix='lombard-ipa-verify-') as directory:
     root = Path(directory).resolve()
     with zipfile.ZipFile(ipa) as archive:
@@ -27,6 +28,9 @@ with tempfile.TemporaryDirectory(prefix='lombard-ipa-verify-') as directory:
     assert info['CFBundleIdentifier'] == 'best.app.lombardspb'
     assert info['CFBundleShortVersionString'] == '2.1.0'
     assert str(info['CFBundleVersion']) == expected_build
+    if expected_sdk:
+        assert info.get('DTSDKName') == 'iphoneos' + expected_sdk, 'Unexpected iOS SDK'
+        assert str(info.get('DTXcode', '')).startswith('27'), 'Expected Xcode 27'
     assert entitlements['application-identifier'] == '6HX923ZVDW.best.app.lombardspb'
     assert entitlements['com.apple.developer.team-identifier'] == '6HX923ZVDW'
     assert entitlements.get('aps-environment') == 'production', 'Production APNs entitlement missing'
@@ -40,6 +44,10 @@ with tempfile.TemporaryDirectory(prefix='lombard-ipa-verify-') as directory:
         'distribution': 'app-store',
         'bundle_id': info['CFBundleIdentifier'],
         'version': info['CFBundleShortVersionString']+'+'+str(info['CFBundleVersion']),
+        'sdk': info.get('DTSDKName'),
+        'xcode': info.get('DTXcode'),
+        'xcode_build': info.get('DTXcodeBuild'),
+        'minimum_ios': info.get('MinimumOSVersion'),
         'team_id': '6HX923ZVDW',
         'aps_environment': entitlements['aps-environment'],
         'profile': profile['Name'],

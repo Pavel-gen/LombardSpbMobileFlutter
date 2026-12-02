@@ -5,13 +5,13 @@ workflows:
     instance_type: mac_mini_m2
     environment:
       flutter: 3.47.1
-      xcode: 26.3
+      xcode: 27.2
       ios_signing:
         distribution_type: app_store
         bundle_identifier: best.app.lombardspb
       vars:
         # Increase for each upload; must exceed previous App Store Connect builds.
-        IOS_BUILD_NUMBER: 18
+        IOS_BUILD_NUMBER: 19
     scripts:
       - name: Get Flutter packages
         script: flutter pub get
