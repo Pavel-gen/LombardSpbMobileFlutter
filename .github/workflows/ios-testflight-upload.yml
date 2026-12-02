@@ -24,7 +24,7 @@ jobs:
         with:
           name: LombardSpb-iOS-AppStore-signed
           path: upload-package
-          run-id: 46616369387
+          run-id: 46853674538
           github-token: ${{ github.token }}
       - name: Verify artifact integrity
         run: |
@@ -33,12 +33,13 @@ jobs:
           from pathlib import Path
           root = Path('upload-package')
           report = json.loads((root/'SIGNATURE-REPORT.json').read_text())
-          ipa = root/'LombardSpb-2.1.0-16-APPSTORE-SIGNED.ipa'
+          ipa = root/'LombardSpb-2.1.0-17-APPSTORE-SIGNED.ipa'
           assert report['signed'] and report['signature_verified_on_macos']
           assert report['bundle_id'] == 'best.app.lombardspb'
           assert report['aps_environment'] == 'production'
+          assert report['version'] == '2.1.0+17'
           assert hashlib.sha256(ipa.read_bytes()).hexdigest() == report['sha256']
-          print('Verified signed iOS IPA 2.1.0+16')
+          print('Verified signed iOS IPA 2.1.0+17')
           PY
       - name: Configure App Store Connect API key
         env:
@@ -59,7 +60,7 @@ jobs:
         run: |
           set -o pipefail
           xcrun altool --upload-app --type ios \
-            --file upload-package/LombardSpb-2.1.0-16-APPSTORE-SIGNED.ipa \
+            --file upload-package/LombardSpb-2.1.0-17-APPSTORE-SIGNED.ipa \
             --apiKey 9CLQD47AGY \
             --apiIssuer 15117dfd-83da-4ce8-99d0-a5b3c62c76a7 \
             --output-format json 2>&1 | tee testflight-upload.log
