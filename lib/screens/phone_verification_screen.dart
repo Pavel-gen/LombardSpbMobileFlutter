@@ -12,12 +12,14 @@ import '../services/analytics_service.dart';
 import '../services/app_log.dart';
 import '../services/push_service.dart';
 import '../services/push_storage.dart';
+import '../services/notification_permission.dart';
 import '../utils/device_id.dart';
 import '../utils/external_link.dart';
 import '../utils/link_parser.dart';
 import '../utils/phone_mask_formatter.dart';
 import '../utils/privacy_policy.dart';
 import '../widgets/linkified_text.dart';
+import '../widgets/notification_permission_prompt.dart';
 import 'main_webview_screen.dart';
 
 /// Привязка номера телефона (push-уведомления) + история пушей.
@@ -26,7 +28,8 @@ class PhoneVerificationScreen extends StatefulWidget {
   const PhoneVerificationScreen({super.key});
 
   @override
-  State<PhoneVerificationScreen> createState() => _PhoneVerificationScreenState();
+  State<PhoneVerificationScreen> createState() =>
+      _PhoneVerificationScreenState();
 }
 
 class _PhoneVerificationScreenState extends State<PhoneVerificationScreen> {
@@ -67,6 +70,13 @@ class _PhoneVerificationScreenState extends State<PhoneVerificationScreen> {
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) {
+        unawaited(
+          IosNotificationPermissions.refresh(source: 'notifications_screen'),
+        );
+      }
+    });
     AnalyticsService.reportScreen('PhoneVerification');
     _load();
   }
@@ -93,9 +103,8 @@ class _PhoneVerificationScreenState extends State<PhoneVerificationScreen> {
     if (!mounted || !_showCodeStep) return;
     if (result.hasData && result.data?.code != null) {
       setState(() => _codeController.text = result.data!.code!);
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Код подставлен из SMS')),
-      );
+      ScaffoldMessenger.of(context)
+          .showSnackBar(const SnackBar(content: Text('Код подставлен из SMS')));
     }
   }
 
@@ -168,7 +177,9 @@ class _PhoneVerificationScreenState extends State<PhoneVerificationScreen> {
       case 7:
         return 'Номер привязан к нескольким аккаунтам. Обратитесь в поддержку.';
       default:
-        return statusText.isNotEmpty ? statusText : 'Неизвестная ошибка ($status)';
+        return statusText.isNotEmpty
+            ? statusText
+            : 'Неизвестная ошибка ($status)';
     }
   }
 
@@ -197,7 +208,12 @@ class _PhoneVerificationScreenState extends State<PhoneVerificationScreen> {
       final statusTxt = json['status_text'] as String? ?? '';
 
       if (!success) {
-        setState(() => _statusText = _statusMessage(status, json['message'] as String? ?? ''));
+        setState(
+          () => _statusText = _statusMessage(
+            status,
+            json['message'] as String? ?? '',
+          ),
+        );
         _skipVerification();
         return;
       }
@@ -312,7 +328,8 @@ class _PhoneVerificationScreenState extends State<PhoneVerificationScreen> {
     setState(() {
       _showRebind = true;
       _showCodeStep = false;
-      _statusText = 'Подтвердите номер заново — это вернёт push-уведомления, '
+      _statusText =
+          'Подтвердите номер заново — это вернёт push-уведомления, '
           'даже если сообщения уже ушли на SMS. Можно указать и другой номер.';
     });
   }
@@ -328,8 +345,14 @@ class _PhoneVerificationScreenState extends State<PhoneVerificationScreen> {
           'достаточно подтвердить номер телефона.',
         ),
         actions: [
-          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Отмена')),
-          TextButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Отписаться')),
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('Отмена'),
+          ),
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text('Отписаться'),
+          ),
         ],
       ),
     );
@@ -406,7 +429,10 @@ class _PhoneVerificationScreenState extends State<PhoneVerificationScreen> {
         // Аналог formatTextWithClickableLinks() + LinkMovementMethod из
         // PhoneVerificationActivity.kt.
         content: SingleChildScrollView(
-          child: LinkifiedText(item.body, onOpenLink: (url) => _openLink(ctx, url)),
+          child: LinkifiedText(
+            item.body,
+            onOpenLink: (url) => _openLink(ctx, url),
+          ),
         ),
         actions: [
           if (item.link.startsWith('http'))
@@ -414,7 +440,10 @@ class _PhoneVerificationScreenState extends State<PhoneVerificationScreen> {
               onPressed: () => _openLink(ctx, item.link),
               child: const Text('Открыть ссылку'),
             ),
-          TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Закрыть')),
+          TextButton(
+            onPressed: () => Navigator.pop(ctx),
+            child: const Text('Закрыть'),
+          ),
         ],
       ),
     );
@@ -459,108 +488,127 @@ class _PhoneVerificationScreenState extends State<PhoneVerificationScreen> {
       body: _loading
           ? const Center(child: CircularProgressIndicator())
           : SafeArea(
-        child: SingleChildScrollView(
-          padding: const EdgeInsets.all(24),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              if (_statusText.isNotEmpty)
-                Padding(
-                  padding: const EdgeInsets.only(bottom: 16),
-                  child: Text(
-                    _statusText,
-                    style: TextStyle(color: cs.onSurfaceVariant),
-                  ),
-                ),
-              if (_isVerified && !_showRebind) ...[
-                Padding(
-                  padding: const EdgeInsets.only(bottom: 8),
-                  child: Text(
-                    '✅ Персональные push-уведомления подключены',
-                    style: TextStyle(fontSize: 16, color: cs.onSurface),
-                  ),
-                ),
-                Padding(
-                  padding: const EdgeInsets.only(bottom: 20),
-                  child: Text(
-                    _verifiedPhone.isNotEmpty
-                        ? 'На этом устройстве зарегистрирован номер $_verifiedPhone. '
-                            'Сообщения ломбарда и коды подтверждения приходят push-уведомлением.'
-                        : 'Номер телефона зарегистрирован на этом устройстве. '
-                            'Сообщения ломбарда и коды подтверждения приходят push-уведомлением.',
-                    style: TextStyle(fontSize: 14, color: cs.onSurfaceVariant),
-                  ),
-                ),
-                // Запасной выход из подключённого состояния. Раньше здесь была
-                // ровно одна кнопка — «Отписаться», и когда сообщения де-факто
-                // уходили по SMS, вернуться на пуши было нечем.
-                _linkButton(cs, 'Привязать номер заново', _onRebind),
-                _linkButton(cs, 'Отписаться от персональных пушей', _onDisconnect),
-              ] else if (!_showCodeStep) ...[
-                Text('Введите номер телефона:', style: labelStyle),
-                TextField(
-                  controller: _phoneController,
-                  keyboardType: TextInputType.phone,
-                  autofillHints: const [AutofillHints.telephoneNumber],
-                  inputFormatters: [PhoneMaskFormatter()],
-                  decoration: const InputDecoration(hintText: '+7 (999) 123-45-67'),
-                ),
-                const SizedBox(height: 8),
-                _privacyPolicyNotice(cs),
-                const SizedBox(height: 8),
-                SizedBox(
-                  height: 52,
-                  child: ElevatedButton(
-                    onPressed: _busy ? null : _onGetCode,
-                    child: const Text('Получить код'),
-                  ),
-                ),
-                _skipOrCancelButton(),
-              ] else ...[
-                Text('Введите код из СМС:', style: labelStyle),
-                TextField(
-                  controller: _codeController,
-                  keyboardType: TextInputType.number,
-                  // На iOS штатно подставляет код из SMS через QuickType — аналог
-                  // SMS User Consent API, который на iOS недоступен.
-                  autofillHints: const [AutofillHints.oneTimeCode],
-                  decoration: const InputDecoration(hintText: '0000'),
-                ),
-                const SizedBox(height: 12),
-                SizedBox(
-                  height: 52,
-                  child: ElevatedButton(
-                    onPressed: _busy ? null : _onVerifyCode,
-                    child: const Text('Подтвердить'),
-                  ),
-                ),
-                _skipOrCancelButton(),
-              ],
-              Padding(
-                padding: const EdgeInsets.only(top: 16, bottom: 8),
-                child: Row(
+              child: SingleChildScrollView(
+                padding: const EdgeInsets.all(24),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
-                    Expanded(child: Text('История уведомлений:', style: labelStyle)),
-                    // Появляется только когда есть что отмечать.
-                    if (_unreadCount > 0)
-                      TextButton(
-                        onPressed: _markAllRead,
-                        style: TextButton.styleFrom(
-                          padding: const EdgeInsets.symmetric(horizontal: 8),
-                          minimumSize: const Size(0, 36),
-                          tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                          textStyle: const TextStyle(fontSize: 13),
+                    const IosNotificationPermissionBanner(),
+                    if (_statusText.isNotEmpty)
+                      Padding(
+                        padding: const EdgeInsets.only(bottom: 16),
+                        child: Text(
+                          _statusText,
+                          style: TextStyle(color: cs.onSurfaceVariant),
                         ),
-                        child: Text('Отметить все ($_unreadCount)'),
                       ),
+                    if (_isVerified && !_showRebind) ...[
+                      Padding(
+                        padding: const EdgeInsets.only(bottom: 8),
+                        child: Text(
+                          IosNotificationPermissions.isIOS
+                              ? 'Номер подключён к персональным уведомлениям'
+                              : '✅ Персональные push-уведомления подключены',
+                          style: TextStyle(fontSize: 16, color: cs.onSurface),
+                        ),
+                      ),
+                      Padding(
+                        padding: const EdgeInsets.only(bottom: 20),
+                        child: Text(
+                          _verifiedPhone.isNotEmpty
+                              ? 'На этом устройстве зарегистрирован номер $_verifiedPhone. '
+                                    'Сообщения ломбарда и коды подтверждения приходят push-уведомлением.'
+                              : 'Номер телефона зарегистрирован на этом устройстве. '
+                                    'Сообщения ломбарда и коды подтверждения приходят push-уведомлением.',
+                          style: TextStyle(
+                            fontSize: 14,
+                            color: cs.onSurfaceVariant,
+                          ),
+                        ),
+                      ),
+                      // Запасной выход из подключённого состояния. Раньше здесь была
+                      // ровно одна кнопка — «Отписаться», и когда сообщения де-факто
+                      // уходили по SMS, вернуться на пуши было нечем.
+                      _linkButton(cs, 'Привязать номер заново', _onRebind),
+                      _linkButton(
+                        cs,
+                        'Отписаться от персональных пушей',
+                        _onDisconnect,
+                      ),
+                    ] else if (!_showCodeStep) ...[
+                      Text('Введите номер телефона:', style: labelStyle),
+                      TextField(
+                        controller: _phoneController,
+                        keyboardType: TextInputType.phone,
+                        autofillHints: const [AutofillHints.telephoneNumber],
+                        inputFormatters: [PhoneMaskFormatter()],
+                        decoration: const InputDecoration(
+                          hintText: '+7 (999) 123-45-67',
+                        ),
+                      ),
+                      const SizedBox(height: 8),
+                      _privacyPolicyNotice(cs),
+                      const SizedBox(height: 8),
+                      SizedBox(
+                        height: 52,
+                        child: ElevatedButton(
+                          onPressed: _busy ? null : _onGetCode,
+                          child: const Text('Получить код'),
+                        ),
+                      ),
+                      _skipOrCancelButton(),
+                    ] else ...[
+                      Text('Введите код из СМС:', style: labelStyle),
+                      TextField(
+                        controller: _codeController,
+                        keyboardType: TextInputType.number,
+                        // На iOS штатно подставляет код из SMS через QuickType — аналог
+                        // SMS User Consent API, который на iOS недоступен.
+                        autofillHints: const [AutofillHints.oneTimeCode],
+                        decoration: const InputDecoration(hintText: '0000'),
+                      ),
+                      const SizedBox(height: 12),
+                      SizedBox(
+                        height: 52,
+                        child: ElevatedButton(
+                          onPressed: _busy ? null : _onVerifyCode,
+                          child: const Text('Подтвердить'),
+                        ),
+                      ),
+                      _skipOrCancelButton(),
+                    ],
+                    Padding(
+                      padding: const EdgeInsets.only(top: 16, bottom: 8),
+                      child: Row(
+                        children: [
+                          Expanded(
+                            child: Text(
+                              'История уведомлений:',
+                              style: labelStyle,
+                            ),
+                          ),
+                          // Появляется только когда есть что отмечать.
+                          if (_unreadCount > 0)
+                            TextButton(
+                              onPressed: _markAllRead,
+                              style: TextButton.styleFrom(
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 8,
+                                ),
+                                minimumSize: const Size(0, 36),
+                                tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                                textStyle: const TextStyle(fontSize: 13),
+                              ),
+                              child: Text('Отметить все ($_unreadCount)'),
+                            ),
+                        ],
+                      ),
+                    ),
+                    _historyList(),
                   ],
                 ),
               ),
-              _historyList(),
-            ],
-          ),
-        ),
-      ),
+            ),
     );
   }
 
@@ -570,11 +618,17 @@ class _PhoneVerificationScreenState extends State<PhoneVerificationScreen> {
   Widget _privacyPolicyNotice(ColorScheme cs) {
     return InkWell(
       onTap: () => Navigator.of(context).push(
-        MaterialPageRoute(builder: (_) => const MainWebViewScreen(initialUrl: privacyPolicyUrl)),
+        MaterialPageRoute(
+          builder: (_) => const MainWebViewScreen(initialUrl: privacyPolicyUrl),
+        ),
       ),
       child: Text(
         'Отправляя номер, вы соглашаетесь с политикой конфиденциальности',
-        style: TextStyle(fontSize: 12, color: cs.primary, decoration: TextDecoration.underline),
+        style: TextStyle(
+          fontSize: 12,
+          color: cs.primary,
+          decoration: TextDecoration.underline,
+        ),
       ),
     );
   }
@@ -584,22 +638,23 @@ class _PhoneVerificationScreenState extends State<PhoneVerificationScreen> {
   /// («Привязать номер заново»), закрывать экран нечестно: пользователь
   /// передумал менять привязку, а не уходить с экрана — возвращаем прежний вид.
   Widget _skipOrCancelButton() => TextButton(
-        onPressed: _showRebind
-            ? () => setState(() {
-                  _showRebind = false;
-                  _showCodeStep = false;
-                  _statusText = '';
-                })
-            : () => Navigator.of(context).pop(false),
-        child: Text(
-          _showRebind ? 'Отмена' : 'Пропустить',
-          style: const TextStyle(color: Colors.grey),
-        ),
-      );
+    onPressed: _showRebind
+        ? () => setState(() {
+            _showRebind = false;
+            _showCodeStep = false;
+            _statusText = '';
+          })
+        : () => Navigator.of(context).pop(false),
+    child: Text(
+      _showRebind ? 'Отмена' : 'Пропустить',
+      style: const TextStyle(color: Colors.grey),
+    ),
+  );
 
   /// Второстепенное действие подключённого состояния — подчёркнутая ссылка,
   /// прижатая влево (как было у единственной кнопки «Отписаться»).
-  Widget _linkButton(ColorScheme cs, String label, VoidCallback onPressed) => Align(
+  Widget _linkButton(ColorScheme cs, String label, VoidCallback onPressed) =>
+      Align(
         alignment: Alignment.centerLeft,
         child: TextButton(
           onPressed: _busy ? null : onPressed,
@@ -639,7 +694,10 @@ class _PhoneVerificationScreenState extends State<PhoneVerificationScreen> {
     if (_history.isEmpty) {
       return const Padding(
         padding: EdgeInsets.symmetric(vertical: 16),
-        child: Text('Уведомлений пока нет', style: TextStyle(color: Colors.grey)),
+        child: Text(
+          'Уведомлений пока нет',
+          style: TextStyle(color: Colors.grey),
+        ),
       );
     }
 
@@ -670,7 +728,9 @@ class _PhoneVerificationScreenState extends State<PhoneVerificationScreen> {
               child: Icon(
                 item.read ? Icons.circle_outlined : Icons.circle,
                 size: 12,
-                color: item.read ? Colors.grey.shade300 : const Color(0xFFE53935),
+                color: item.read
+                    ? Colors.grey.shade300
+                    : const Color(0xFFE53935),
               ),
             ),
             Expanded(
@@ -683,7 +743,9 @@ class _PhoneVerificationScreenState extends State<PhoneVerificationScreen> {
                     overflow: TextOverflow.ellipsis,
                     style: TextStyle(
                       fontSize: 15,
-                      fontWeight: item.read ? FontWeight.normal : FontWeight.bold,
+                      fontWeight: item.read
+                          ? FontWeight.normal
+                          : FontWeight.bold,
                     ),
                   ),
                   if (item.body.isNotEmpty)
@@ -694,7 +756,10 @@ class _PhoneVerificationScreenState extends State<PhoneVerificationScreen> {
                         stripLinkMarkup(item.body),
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
-                        style: TextStyle(fontSize: 13, color: Colors.grey.shade700),
+                        style: TextStyle(
+                          fontSize: 13,
+                          color: Colors.grey.shade700,
+                        ),
                       ),
                     ),
                   Padding(

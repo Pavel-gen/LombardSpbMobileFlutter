@@ -9,6 +9,7 @@ import zipfile
 from pathlib import Path
 
 ipa = Path(sys.argv[1]).resolve()
+expected_build = sys.argv[2] if len(sys.argv) > 2 else '16'
 with tempfile.TemporaryDirectory(prefix='lombard-ipa-verify-') as directory:
     root = Path(directory).resolve()
     with zipfile.ZipFile(ipa) as archive:
@@ -25,7 +26,7 @@ with tempfile.TemporaryDirectory(prefix='lombard-ipa-verify-') as directory:
     info = plistlib.loads((app/'Info.plist').read_bytes())
     assert info['CFBundleIdentifier'] == 'best.app.lombardspb'
     assert info['CFBundleShortVersionString'] == '2.1.0'
-    assert str(info['CFBundleVersion']) == '16'
+    assert str(info['CFBundleVersion']) == expected_build
     assert entitlements['application-identifier'] == '6HX923ZVDW.best.app.lombardspb'
     assert entitlements['com.apple.developer.team-identifier'] == '6HX923ZVDW'
     assert entitlements.get('aps-environment') == 'production', 'Production APNs entitlement missing'

@@ -344,7 +344,9 @@ class PushService {
     } catch (e) {
       _log('setAutoInitEnabled failed: $e');
     }
-    if (!optedOut) {
+    // iOS asks from the visible landing screen after the privacy dialog.
+    // init() runs before runApp(), so it must not open native permission UI.
+    if (!optedOut && !Platform.isIOS) {
       try {
         final settings = await FirebaseMessaging.instance.requestPermission();
         _log('permission: ${settings.authorizationStatus.name}');

@@ -11,6 +11,7 @@ import 'screens/main_webview_screen.dart';
 import 'services/analytics_service.dart';
 import 'services/app_log.dart';
 import 'services/prefs.dart';
+import 'services/notification_permission.dart';
 import 'services/push_service.dart';
 import 'services/update_service.dart';
 import 'widgets/update_dialog.dart';
@@ -146,6 +147,7 @@ class _LombardAppState extends State<LombardApp> with WidgetsBindingObserver {
       // устаревшим ДО любых чтений ниже — они перечитают диск.
       Prefs.markStale();
       unawaited(AppLog.event('lifecycle_resumed'));
+      unawaited(IosNotificationPermissions.refresh(source: 'resumed'));
       // Если FCM-токен так и не сгенерировался — при каждом возврате на
       // передний план запускаем ещё один цикл попыток.
       PushService.retryTokenIfMissing();

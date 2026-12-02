@@ -9,10 +9,12 @@ import '../services/analytics_service.dart';
 import '../services/prefs.dart';
 import '../services/push_service.dart';
 import '../services/push_storage.dart';
+import '../services/notification_permission.dart';
 import '../utils/external_link.dart';
 import '../utils/link_parser.dart';
 import '../utils/privacy_policy.dart';
 import '../widgets/push_dialog.dart';
+import '../widgets/notification_permission_prompt.dart';
 import 'calculator_screen.dart';
 import 'main_webview_screen.dart';
 import 'phone_verification_screen.dart';
@@ -25,7 +27,9 @@ class LandingScreen extends StatefulWidget {
   State<LandingScreen> createState() => _LandingScreenState();
 }
 
-class _LandingScreenState extends State<LandingScreen> with WidgetsBindingObserver {
+class _LandingScreenState extends State<LandingScreen>
+    with WidgetsBindingObserver {
+  bool _firstFrameShown = false;
   bool _online = true;
   int _unreadCount = 0;
   late final StreamSubscription<List<ConnectivityResult>> _connSub;
@@ -44,7 +48,8 @@ class _LandingScreenState extends State<LandingScreen> with WidgetsBindingObserv
     _connSub = Connectivity().onConnectivityChanged.listen((_) => _refresh());
     PushService.pendingPush.addListener(_onPendingPushChanged);
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      unawaited(_maybeShowPrivacyNotice());
+      _firstFrameShown = true;
+      unawaited(_showStartupNotices());
       // Тап по уведомлению мог выставить pendingPush ДО того, как этот
       // listener подписался (см. аналогичный комментарий в main.dart) —
       // проверяем текущее значение явно.
@@ -87,6 +92,24 @@ class _LandingScreenState extends State<LandingScreen> with WidgetsBindingObserv
   }
 
   static const _privacyNoticeShownKey = 'privacy_notice_shown';
+  bool _startupNoticesInProgress = false;
+
+  Future<void> _showStartupNotices() async {
+    if (!_firstFrameShown || _startupNoticesInProgress || !mounted) return;
+    if (IosNotificationPermissions.isIOS &&
+        WidgetsBinding.instance.lifecycleState != AppLifecycleState.resumed) {
+      return;
+    }
+    if (ModalRoute.of(context)?.isCurrent == false) return;
+    _startupNoticesInProgress = true;
+    try {
+      await _maybeShowPrivacyNotice();
+      if (!mounted) return;
+      await showIosNotificationPermissionPrompt(context);
+    } finally {
+      _startupNoticesInProgress = false;
+    }
+  }
 
   /// Требование AppGallery (правило 7.5): при первом запуске явно предложить
   /// ознакомиться с политикой конфиденциальности, а не прятать её в недрах
@@ -97,7 +120,7 @@ class _LandingScreenState extends State<LandingScreen> with WidgetsBindingObserv
     final prefs = await Prefs.instance();
     if (prefs.getBool(_privacyNoticeShownKey) ?? false) return;
     if (!mounted) return;
-    await showDialog<void>(
+    final openPolicy = await showDialog<bool>(
       context: context,
       barrierDismissible: false,
       builder: (ctx) => AlertDialog(
@@ -116,12 +139,7 @@ class _LandingScreenState extends State<LandingScreen> with WidgetsBindingObserv
         actions: [
           TextButton(
             onPressed: () {
-              Navigator.of(ctx).pop();
-              Navigator.of(context).push(
-                MaterialPageRoute(
-                  builder: (_) => const MainWebViewScreen(initialUrl: privacyPolicyUrl),
-                ),
-              );
+              Navigator.of(ctx).pop(true);
             },
             child: const Text('Открыть политику'),
           ),
@@ -132,6 +150,13 @@ class _LandingScreenState extends State<LandingScreen> with WidgetsBindingObserv
         ],
       ),
     );
+    if (openPolicy == true && mounted) {
+      await Navigator.of(context).push(
+        MaterialPageRoute(
+          builder: (_) => const MainWebViewScreen(initialUrl: privacyPolicyUrl),
+        ),
+      );
+    }
     await prefs.setBool(_privacyNoticeShownKey, true);
   }
 
@@ -142,7 +167,9 @@ class _LandingScreenState extends State<LandingScreen> with WidgetsBindingObserv
     try {
       final info = await PackageInfo.fromPlatform();
       if (!mounted) return;
-      setState(() => _appVersion = 'Версия ${info.version} (${info.buildNumber})');
+      setState(
+        () => _appVersion = 'Версия ${info.version} (${info.buildNumber})',
+      );
     } catch (_) {
       // Не смогли прочитать — строку просто не показываем.
     }
@@ -158,7 +185,10 @@ class _LandingScreenState extends State<LandingScreen> with WidgetsBindingObserv
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
-    if (state == AppLifecycleState.resumed) _refresh();
+    if (state == AppLifecycleState.resumed) {
+      _refresh();
+      unawaited(_showStartupNotices());
+    }
   }
 
   Future<void> _refresh() async {
@@ -195,12 +225,17 @@ class _LandingScreenState extends State<LandingScreen> with WidgetsBindingObserv
   }
 
   Future<void> _openVerification() async {
+    await showIosNotificationPermissionPrompt(context, force: true);
+    if (!mounted) return;
     // Если из истории уведомлений тапнули по ссылке на свой сайт, экран
     // возвращает её адрес — открываем в WebView, а не во внешнем браузере.
-    final result = await Navigator.of(context).push(
-      MaterialPageRoute(builder: (_) => const PhoneVerificationScreen()),
-    );
+    final result = await Navigator.of(
+      context,
+    ).push(MaterialPageRoute(builder: (_) => const PhoneVerificationScreen()));
     _refresh();
+    if (result == true && mounted) {
+      await showIosNotificationPermissionPrompt(context, force: true);
+    }
     if (result is String && mounted) await _openWeb(result);
   }
 
@@ -273,14 +308,20 @@ class _LandingScreenState extends State<LandingScreen> with WidgetsBindingObserv
                         top: -4,
                         right: -4,
                         child: Container(
-                          padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 6,
+                            vertical: 2,
+                          ),
                           decoration: BoxDecoration(
                             color: Colors.red,
                             borderRadius: BorderRadius.circular(10),
                           ),
                           child: Text(
                             '$_unreadCount',
-                            style: const TextStyle(color: Colors.white, fontSize: 11),
+                            style: const TextStyle(
+                              color: Colors.white,
+                              fontSize: 11,
+                            ),
                           ),
                         ),
                       ),
