@@ -66,14 +66,14 @@ jobs:
         id: build
         run: |
           set -o pipefail
-          flutter build ipa --release --build-number=17 --export-options-plist="$RUNNER_TEMP/export_options.plist" 2>&1 | tee ios-build.log
+          flutter build ipa --release --build-number=18 --export-options-plist="$RUNNER_TEMP/export_options.plist" 2>&1 | tee ios-build.log
       - name: Verify signature and production push entitlement
         run: |
           mkdir -p releases/ios
-          cp build/ios/ipa/*.ipa releases/ios/LombardSpb-2.1.0-17-APPSTORE-SIGNED.ipa
-          python3 tool/verify_ios_signature.py releases/ios/LombardSpb-2.1.0-17-APPSTORE-SIGNED.ipa 17
+          cp build/ios/ipa/*.ipa releases/ios/LombardSpb-2.1.0-18-APPSTORE-SIGNED.ipa
+          python3 tool/verify_ios_signature.py releases/ios/LombardSpb-2.1.0-18-APPSTORE-SIGNED.ipa 18
           cd releases/ios
-          shasum -a 256 LombardSpb-2.1.0-17-APPSTORE-SIGNED.ipa > SHA256SUMS-SIGNED.txt
+          shasum -a 256 LombardSpb-2.1.0-18-APPSTORE-SIGNED.ipa > SHA256SUMS-SIGNED.txt
       - uses: actions/upload-artifact@v4
         if: always() && steps.build.outcome == 'success'
         with:

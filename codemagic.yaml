@@ -11,7 +11,7 @@ workflows:
         bundle_identifier: best.app.lombardspb
       vars:
         # Increase for each upload; must exceed previous App Store Connect builds.
-        IOS_BUILD_NUMBER: 17
+        IOS_BUILD_NUMBER: 18
     scripts:
       - name: Get Flutter packages
         script: flutter pub get

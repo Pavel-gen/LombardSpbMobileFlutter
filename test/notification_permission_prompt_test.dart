@@ -48,7 +48,9 @@ void main() {
     await tester.pumpAndSettle();
   }
 
-  iosTest('native request waits until the user presses Enable', (tester) async {
+  iosTest('native request opens directly without a preliminary dialog', (
+    tester,
+  ) async {
     var nativeCalls = 0;
     final controller = NotificationPermissionController(
       readStatus: () async => AuthorizationStatus.notDetermined,
@@ -60,10 +62,7 @@ void main() {
       log: (_, _) {},
     );
     await showPrompt(tester, controller);
-    expect(find.text('Включить уведомления?'), findsOneWidget);
-    expect(nativeCalls, 0);
-    await tester.tap(find.text('Включить'));
-    await tester.pumpAndSettle();
+    expect(find.byType(AlertDialog), findsNothing);
     expect(nativeCalls, 1);
     expect(controller.value, AuthorizationStatus.authorized);
     controller.dispose();
@@ -99,9 +98,13 @@ void main() {
     controller.dispose();
   });
 
-  iosTest('Later does not request native authorization or repeat on startup', (
+  iosTest('old intro flag does not suppress the first native request', (
     tester,
   ) async {
+    SharedPreferences.setMockInitialValues({
+      'ios_notification_intro_shown': true,
+    });
+    Prefs.markStale();
     var nativeCalls = 0;
     final controller = NotificationPermissionController(
       readStatus: () async => AuthorizationStatus.notDetermined,
@@ -113,22 +116,22 @@ void main() {
       log: (_, _) {},
     );
     await showPrompt(tester, controller);
-    await tester.tap(find.text('Позже'));
-    await tester.pumpAndSettle();
-    await tester.tap(find.text('Start'));
-    await tester.pumpAndSettle();
-    expect(find.text('Включить уведомления?'), findsNothing);
-    expect(nativeCalls, 0);
+    expect(find.byType(AlertDialog), findsNothing);
+    expect(nativeCalls, 1);
     controller.dispose();
   });
 
-  iosTest('interrupted Enable action remains eligible for a later prompt', (
+  iosTest('interrupted request is retried when foreground returns', (
     tester,
   ) async {
     var active = true;
+    var interrupt = true;
     var nativeCalls = 0;
     final controller = NotificationPermissionController(
-      readStatus: () async => AuthorizationStatus.notDetermined,
+      readStatus: () async {
+        if (interrupt) active = false;
+        return AuthorizationStatus.notDetermined;
+      },
       requestStatus: () async {
         nativeCalls++;
         return AuthorizationStatus.authorized;
@@ -137,22 +140,34 @@ void main() {
       log: (_, _) {},
     );
     await showPrompt(tester, controller);
-    active = false;
-    await tester.tap(find.text('Включить'));
-    await tester.pumpAndSettle();
     expect(nativeCalls, 0);
-    expect(
-      (await SharedPreferences.getInstance()).getBool(
-        'ios_notification_intro_shown',
-      ),
-      isFalse,
-    );
+    expect(find.byType(AlertDialog), findsNothing);
     active = true;
+    interrupt = false;
     await tester.tap(find.text('Start'));
     await tester.pumpAndSettle();
-    expect(find.text('Включить уведомления?'), findsOneWidget);
-    await tester.tap(find.text('Позже'));
-    await tester.pumpAndSettle();
+    expect(nativeCalls, 1);
+    controller.dispose();
+  });
+
+  iosTest('explicit push opt out prevents the automatic native request', (
+    tester,
+  ) async {
+    SharedPreferences.setMockInitialValues({'push_opt_out': true});
+    Prefs.markStale();
+    var nativeCalls = 0;
+    final controller = NotificationPermissionController(
+      readStatus: () async => AuthorizationStatus.notDetermined,
+      requestStatus: () async {
+        nativeCalls++;
+        return AuthorizationStatus.authorized;
+      },
+      isForeground: () => true,
+      log: (_, _) {},
+    );
+    await showPrompt(tester, controller);
+    expect(nativeCalls, 0);
+    expect(find.byType(AlertDialog), findsNothing);
     controller.dispose();
   });
 

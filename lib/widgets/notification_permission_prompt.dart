@@ -37,9 +37,7 @@ Future<void> showIosNotificationPermissionPrompt(
   _promptOpen = true;
   try {
     final prefs = await Prefs.instance();
-    if (!force &&
-        ((prefs.getBool(_introShownKey) ?? false) ||
-            (prefs.getBool('push_opt_out') ?? false))) {
+    if (!force && (prefs.getBool('push_opt_out') ?? false)) {
       return;
     }
     final status = await permissions.refresh(
@@ -52,16 +50,22 @@ Future<void> showIosNotificationPermissionPrompt(
       return;
     }
     final denied = status == AuthorizationStatus.denied;
+    if (!denied) {
+      // Ask iOS directly once the screen is ready. An old intro preference must
+      // not suppress a native request that has never happened.
+      await permissions.request(
+        source: force ? 'notifications_action' : 'first_screen',
+      );
+      return;
+    }
+    if (!force && (prefs.getBool(_introShownKey) ?? false)) return;
     final enabled = await showDialog<bool>(
       context: context,
       builder: (dialogContext) => AlertDialog(
-        title: Text(denied ? 'Уведомления выключены' : 'Включить уведомления?'),
-        content: Text(
-          denied
-              ? 'Разрешите уведомления для приложения «Ломбард» в настройках iPhone. '
-                    'Привязка номера сама по себе не включает их показ.'
-              : 'Разрешите уведомления, чтобы получать сообщения по вашим договорам. '
-                    'Подключить номер можно в разделе «Уведомления».',
+        title: const Text('Уведомления выключены'),
+        content: const Text(
+          'Разрешите уведомления для приложения «Ломбард» в настройках iPhone. '
+          'Привязка номера сама по себе не включает их показ.',
         ),
         actions: [
           TextButton(
@@ -70,7 +74,7 @@ Future<void> showIosNotificationPermissionPrompt(
           ),
           FilledButton(
             onPressed: () => Navigator.pop(dialogContext, true),
-            child: Text(denied ? 'Открыть настройки' : 'Включить'),
+            child: const Text('Открыть настройки'),
           ),
         ],
       ),
@@ -83,23 +87,16 @@ Future<void> showIosNotificationPermissionPrompt(
       await prefs.setBool(_introShownKey, false);
       return;
     }
-    if (denied) {
-      await prefs.setBool(_introShownKey, true);
-      final opened = await (openSettings ?? openNotificationSettings)();
-      if (!opened && context.mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(
-            content: Text(
-              'Откройте Настройки → Приложения → Ломбард → Уведомления',
-            ),
+    await prefs.setBool(_introShownKey, true);
+    final opened = await (openSettings ?? openNotificationSettings)();
+    if (!opened && context.mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text(
+            'Откройте Настройки → Приложения → Ломбард → Уведомления',
           ),
-        );
-      }
-    } else {
-      final result = await permissions.request(source: 'enable_button');
-      // If the app lost focus or native initialization failed, retry the intro
-      // on resume instead of silently recording a request that never happened.
-      await prefs.setBool(_introShownKey, result != null);
+        ),
+      );
     }
   } finally {
     _promptOpen = false;
