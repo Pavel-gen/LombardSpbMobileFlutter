@@ -11,20 +11,20 @@ permissions:
 
 jobs:
   upload:
-    runs-on: macos-15
+    runs-on: xcode-27
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
       - name: Select Xcode
         run: |
-          sudo xcode-select --switch /Applications/Xcode_26.3.app/Contents/Developer
+          sudo xcode-select --switch /Applications/Xcode_27.2.app/Contents/Developer
           xcodebuild -version
       - name: Download verified signed IPA
         uses: actions/download-artifact@v4
         with:
           name: LombardSpb-iOS-AppStore-signed
           path: upload-package
-          run-id: 46856961534
+          run-id: 46895463999
           github-token: ${{ github.token }}
       - name: Verify artifact integrity
         run: |
@@ -33,13 +33,14 @@ jobs:
           from pathlib import Path
           root = Path('upload-package')
           report = json.loads((root/'SIGNATURE-REPORT.json').read_text())
-          ipa = root/'LombardSpb-2.1.0-18-APPSTORE-SIGNED.ipa'
+          ipa = root/'LombardSpb-2.1.0-19-APPSTORE-SIGNED.ipa'
           assert report['signed'] and report['signature_verified_on_macos']
           assert report['bundle_id'] == 'best.app.lombardspb'
           assert report['aps_environment'] == 'production'
-          assert report['version'] == '2.1.0+18'
+          assert report['version'] == '2.1.0+19'
+          assert report['sdk'] == 'iphoneos27.2'
           assert hashlib.sha256(ipa.read_bytes()).hexdigest() == report['sha256']
-          print('Verified signed iOS IPA 2.1.0+18')
+          print('Verified signed iOS IPA 2.1.0+19')
           PY
       - name: Configure App Store Connect API key
         env:
@@ -60,7 +61,7 @@ jobs:
         run: |
           set -o pipefail
           xcrun altool --upload-app --type ios \
-            --file upload-package/LombardSpb-2.1.0-18-APPSTORE-SIGNED.ipa \
+            --file upload-package/LombardSpb-2.1.0-19-APPSTORE-SIGNED.ipa \
             --apiKey 9CLQD47AGY \
             --apiIssuer 15117dfd-83da-4ce8-99d0-a5b3c62c76a7 \
             --output-format json 2>&1 | tee testflight-upload.log
