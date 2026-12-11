@@ -162,8 +162,7 @@ class _LombardAppState extends State<LombardApp> with WidgetsBindingObserver {
       // Дослать подтверждения доставки, не ушедшие в момент приёма пуша.
       unawaited(PushService.flushPendingAcks());
     } else if (state == AppLifecycleState.paused) {
-      unawaited(AppLog.event('lifecycle_paused'));
-      unawaited(AppLog.flush(force: true)); // уходим в фон — выгружаем журнал
+      unawaited(AppLog.event('lifecycle_paused').then((_) => AppLog.flush(force: true))); // уходим в фон — выгружаем журнал
     }
   }
 

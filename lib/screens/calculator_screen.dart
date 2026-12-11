@@ -4,7 +4,7 @@ import 'package:flutter/services.dart';
 import '../services/analytics_service.dart';
 
 /// Калькулятор займа — прямой перенос CalculatorActivity.kt.
-/// Цены/надбавки и формула расчёта не менялись, только UI на Material-виджетах.
+/// Базовые ставки сверены с калькулятором lombard.center.
 class CalculatorScreen extends StatefulWidget {
   const CalculatorScreen({super.key});
 
@@ -14,11 +14,23 @@ class CalculatorScreen extends StatefulWidget {
 
 class _CalculatorScreenState extends State<CalculatorScreen> {
   static const goldPricesRub = {
-    375: 4205, 500: 5605, 585: 6660, 750: 8220,
-    875: 9690, 900: 10245, 916: 10430, 958: 10905,
+    375: 3340,
+    500: 4455,
+    585: 5210,
+    750: 6680,
+    875: 7795,
+    900: 8015,
+    916: 8160,
+    958: 8530,
   };
   static const silverPricesRub = {
-    800: 80, 830: 80, 875: 80, 916: 80, 925: 80, 960: 80, 999: 80,
+    800: 80,
+    830: 80,
+    875: 80,
+    916: 80,
+    925: 80,
+    960: 80,
+    999: 80,
   };
 
   static const goldNewBonusRub = 5;
@@ -57,7 +69,9 @@ class _CalculatorScreenState extends State<CalculatorScreen> {
 
     final baseRub = hallmark == null
         ? null
-        : (_material == 'gold' ? goldPricesRub[hallmark] : silverPricesRub[hallmark]);
+        : (_material == 'gold'
+              ? goldPricesRub[hallmark]
+              : silverPricesRub[hallmark]);
 
     if (baseRub == null || weight == null || weight <= 0) {
       setState(() => _sum = 0);
@@ -68,8 +82,9 @@ class _CalculatorScreenState extends State<CalculatorScreen> {
         ? (_material == 'gold' ? goldNewBonusRub : silverNewBonusRub)
         : 0;
 
-    final paymentSurchargeRub =
-        (_material == 'gold' && _payment == 'non-cash') ? nonCashGoldSurchargeRub : 0;
+    final paymentSurchargeRub = (_material == 'gold' && _payment == 'non-cash')
+        ? nonCashGoldSurchargeRub
+        : 0;
 
     final perGramRub = baseRub + conditionBonusRub + paymentSurchargeRub;
     setState(() => _sum = perGramRub * weight);
@@ -110,7 +125,9 @@ class _CalculatorScreenState extends State<CalculatorScreen> {
               _sectionLabel('Вес изделия, гр:'),
               TextField(
                 controller: _weightController,
-                keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                keyboardType: const TextInputType.numberWithOptions(
+                  decimal: true,
+                ),
                 inputFormatters: [
                   FilteringTextInputFormatter.allow(RegExp(r'[0-9.,]')),
                 ],
@@ -118,7 +135,10 @@ class _CalculatorScreenState extends State<CalculatorScreen> {
                   hintText: 'Например, 3.5',
                   border: OutlineInputBorder(),
                   isDense: true,
-                  contentPadding: EdgeInsets.symmetric(horizontal: 12, vertical: 12),
+                  contentPadding: EdgeInsets.symmetric(
+                    horizontal: 12,
+                    vertical: 12,
+                  ),
                 ),
               ),
               Padding(
@@ -126,7 +146,10 @@ class _CalculatorScreenState extends State<CalculatorScreen> {
                 child: Text(
                   _formatRub(_sum),
                   textAlign: TextAlign.center,
-                  style: const TextStyle(fontSize: 26, fontWeight: FontWeight.bold),
+                  style: const TextStyle(
+                    fontSize: 26,
+                    fontWeight: FontWeight.bold,
+                  ),
                 ),
               ),
               const Text(

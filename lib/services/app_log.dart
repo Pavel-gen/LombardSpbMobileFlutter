@@ -5,6 +5,7 @@ import 'dart:math';
 import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
 import 'package:package_info_plus/package_info_plus.dart';
+
 import '../utils/device_id.dart';
 import 'prefs.dart';
 import 'push_logic.dart';
@@ -37,17 +38,19 @@ const kVerboseLog = bool.fromEnvironment('LOMBARD_VERBOSE_LOG');
 class AppLog {
   AppLog._();
 
-  static const _kBuffer = 'app_log_buffer';    // List<String> — по одному JSON на событие
+  static const _kBuffer =
+      'app_log_buffer'; // List<String> — по одному JSON на событие
   static const _kInstallId = 'app_install_id';
   static const _kLastFlush = 'app_log_last_flush_ms';
 
-  static const _maxBuffered = 600;             // кольцо
-  static const _flushEveryEvents = 40;         // авто-флаш по числу событий
+  static const _maxBuffered = 600; // кольцо
+  static const _flushEveryEvents = 40; // авто-флаш по числу событий
   static const _flushMinInterval = Duration(hours: 6);
 
   static String _sessionId = '';
   static String _installId = '';
   static String _appVersion = '';
+  static String _buildNumber = '';
   static bool _flushing = false;
   static int _sinceFlush = 0;
 
@@ -57,10 +60,14 @@ class AppLog {
 
   /// Сброс статического состояния между тестами.
   @visibleForTesting
-  static void resetForTest({String installId = 'test-install', String sessionId = 'test-session'}) {
+  static void resetForTest({
+    String installId = 'test-install',
+    String sessionId = 'test-session',
+  }) {
     _installId = installId;
     _sessionId = sessionId;
     _appVersion = 'test';
+    _buildNumber = '';
     _flushing = false;
     _sinceFlush = 0;
   }
@@ -72,7 +79,9 @@ class AppLog {
   static Future<void> init() async {
     await _ensureIds();
     try {
-      _appVersion = (await PackageInfo.fromPlatform()).version;
+      final package = await PackageInfo.fromPlatform();
+      _appVersion = package.version;
+      _buildNumber = package.buildNumber;
     } catch (_) {}
     await event('app_start', {'session': _sessionId});
     // на старте отправляем всё, что накопилось за прошлую сессию
@@ -103,17 +112,36 @@ class AppLog {
     final rec = <String, dynamic>{
       't': DateTime.now().toUtc().toIso8601String(),
       'e': name,
+      'session_id': _sessionId,
+      if (_buildNumber.isNotEmpty) 'build': _buildNumber,
       if (data != null && data.isNotEmpty) 'd': data,
     };
     var line = jsonEncode(rec);
-    if (line.length > 1600) line = line.substring(0, 1600);
+    if (line.length > 1600) {
+      final summary = <String, String>{};
+      for (final key in ['msg', 'stack', 'lib']) {
+        final value = data?[key];
+        if (value is String) {
+          summary[key] = String.fromCharCodes(
+            value.runes.take(key == 'stack' ? 220 : 100),
+          );
+        }
+      }
+      rec['d'] = {'truncated': true, ...summary};
+      line = jsonEncode(rec);
+      if (line.length > 1600) {
+        rec['d'] = {'truncated': true};
+        line = jsonEncode(rec);
+      }
+    }
     if (kDebugMode || kVerboseLog) debugPrint('[AppLog] $name ${data ?? ''}');
 
     try {
       final p = await Prefs.instance();
       final buf = [...(p.getStringList(_kBuffer) ?? const <String>[])];
       buf.add(line);
-      if (buf.length > _maxBuffered) buf.removeRange(0, buf.length - _maxBuffered);
+      if (buf.length > _maxBuffered)
+        buf.removeRange(0, buf.length - _maxBuffered);
       await p.setStringList(_kBuffer, buf);
     } catch (_) {}
 
@@ -138,22 +166,21 @@ class AppLog {
 
       if (!force) {
         final last = p.getInt(_kLastFlush) ?? 0;
-        if (DateTime.now().millisecondsSinceEpoch - last < _flushMinInterval.inMilliseconds) {
+        if (DateTime.now().millisecondsSinceEpoch - last <
+            _flushMinInterval.inMilliseconds) {
           return;
         }
       }
 
       // берём не больше 400 за раз, чтобы тело было маленьким
       final take = buf.length > 400 ? buf.sublist(0, 400) : buf;
-      final events = take
-          .map((s) {
-            try {
-              return jsonDecode(s);
-            } catch (_) {
-              return {'t': '', 'e': 'parse_error'};
-            }
-          })
-          .toList();
+      final events = take.map((s) {
+        try {
+          return jsonDecode(s);
+        } catch (_) {
+          return {'t': '', 'e': 'parse_error'};
+        }
+      }).toList();
 
       String deviceId = '';
       try {
@@ -164,13 +191,15 @@ class AppLog {
           .post(
             Uri.parse(_appLogEndpoint),
             headers: {'Content-Type': 'application/json'},
-            body: jsonEncode(buildAppLogPayload(
-              installId: _installId,
-              sessionId: _sessionId,
-              appVersion: _appVersion,
-              deviceUuid: deviceId,
-              events: events,
-            )),
+            body: jsonEncode(
+              buildAppLogPayload(
+                installId: _installId,
+                sessionId: _sessionId,
+                appVersion: _appVersion,
+                deviceUuid: deviceId,
+                events: events,
+              ),
+            ),
           )
           .timeout(const Duration(seconds: 12));
 

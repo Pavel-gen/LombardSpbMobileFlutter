@@ -18,7 +18,7 @@ void main() {
     await openCalculator(tester);
     await tester.enterText(find.byType(TextField), '2,5');
     await tester.pump();
-    expect(find.text('10 525.00 ₽'), findsOneWidget);
+    expect(find.text('8 362.50 ₽'), findsOneWidget);
     await tester.enterText(find.byType(TextField), '0');
     await tester.pump();
     expect(find.text('0.00 ₽'), findsOneWidget);
@@ -37,13 +37,13 @@ void main() {
     await tester.pumpAndSettle();
     await tester.enterText(find.byType(TextField), '2');
     await tester.pump();
-    expect(find.text('13 330.00 ₽'), findsOneWidget);
+    expect(find.text('10 430.00 ₽'), findsOneWidget);
     await tester.tap(find.text('Безнал'));
     await tester.pump();
-    expect(find.text('13 530.00 ₽'), findsOneWidget);
+    expect(find.text('10 630.00 ₽'), findsOneWidget);
     await tester.tap(find.text('Среднее'));
     await tester.pump();
-    expect(find.text('13 520.00 ₽'), findsOneWidget);
+    expect(find.text('10 620.00 ₽'), findsOneWidget);
   }, variant: TargetPlatformVariant.only(TargetPlatform.iOS));
 
   testWidgets('iOS calculator switches to silver without a gold surcharge', (

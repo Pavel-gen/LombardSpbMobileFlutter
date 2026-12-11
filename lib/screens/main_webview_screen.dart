@@ -1,10 +1,12 @@
 import 'dart:async';
 
 import 'package:connectivity_plus/connectivity_plus.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:webview_flutter/webview_flutter.dart';
 
 import '../services/analytics_service.dart';
+import '../services/app_log.dart';
 import '../services/push_service.dart';
 import '../services/push_storage.dart';
 import '../utils/external_link.dart';
@@ -48,7 +50,9 @@ class _MainWebViewScreenState extends State<MainWebViewScreen> {
     if (h == 'sbp.ru' || h.endsWith('.sbp.ru')) return true;
     // Ozon: во время оплаты редирект уходит на finance.ozon.ru / ozon.ru —
     // это переход в приложение Ozon Банка, не контент нашего сайта.
-    if (h == 'finance.ozon.ru' || h == 'ozon.ru' || h == 'www.ozon.ru') return true;
+    if (h == 'finance.ozon.ru' || h == 'ozon.ru' || h == 'www.ozon.ru') {
+      return true;
+    }
     if (h == 'play.google.com') return true;
     if (h == 'rustore.ru' || h == 'www.rustore.ru') return true;
     return false;
@@ -61,14 +65,24 @@ class _MainWebViewScreenState extends State<MainWebViewScreen> {
   bool _pageFailed = false;
   bool _hasUnread = false;
   Timer? _loadTimeoutTimer;
+  final _pageLoadTime = Stopwatch();
+  static int _nextViewId = 0;
+  final int _viewId = ++_nextViewId;
+
+  void _logWebView(String event, [Map<String, Object?> details = const {}]) {
+    unawaited(AppLog.event('webview_$event', {'view': _viewId, ...details}));
+  }
 
   @override
   void initState() {
     super.initState();
     AnalyticsService.reportScreen('MainWebView');
     MainWebViewScreen.isOpen = true;
+    _logWebView('opened');
     PushService.pendingPush.addListener(_onPendingPushChanged);
-    WidgetsBinding.instance.addPostFrameCallback((_) => _onPendingPushChanged());
+    WidgetsBinding.instance.addPostFrameCallback(
+      (_) => _onPendingPushChanged(),
+    );
 
     _controller = WebViewController()
       ..setJavaScriptMode(JavaScriptMode.unrestricted)
@@ -76,7 +90,9 @@ class _MainWebViewScreenState extends State<MainWebViewScreen> {
       ..setNavigationDelegate(
         NavigationDelegate(
           onPageStarted: (url) {
+            if (!mounted) return;
             _beginPageLoad();
+            _logWebView('page_started');
             // 1) Синхронная замена addJavascriptInterface("Android", isApp()) —
             //    JavaScriptChannel в webview_flutter асинхронный (postMessage),
             //    поэтому сайту отдаём обычный синхронный метод через инъекцию JS.
@@ -85,17 +101,25 @@ class _MainWebViewScreenState extends State<MainWebViewScreen> {
             //    без обработчика новых окон её молча теряет → «оплата невозможна».
             //    После подмены переход проходит через onNavigationRequest и
             //    отдаётся приложению банка.
-            _controller.runJavaScript(
-              'window.Android = window.Android || {};'
-              'window.Android.isApp = function() { return true; };'
-              // Отличает новое Flutter-приложение от старого Kotlin: у того
-              // это нативный мост без такого флага, а не JS-инъекция, поэтому
-              // сайт может показывать баннер «обновите приложение» по
-              // умолчанию всем и прятать только при isFlutterApp === true.
-              'window.Android.isFlutterApp = function() { return true; };'
-              '(function(){var o=window.open;window.open=function(u){'
-              'if(u){try{window.location.href=String(u);}catch(e){}return null;}'
-              'return o?o.apply(window,arguments):null;};})();',
+            unawaited(
+              _controller
+                  .runJavaScript(
+                    'window.Android = window.Android || {};'
+                    'window.Android.isApp = function() { return true; };'
+                    // Отличает новое Flutter-приложение от старого Kotlin: у того
+                    // это нативный мост без такого флага, а не JS-инъекция, поэтому
+                    // сайт может показывать баннер «обновите приложение» по
+                    // умолчанию всем и прятать только при isFlutterApp === true.
+                    'window.Android.isFlutterApp = function() { return true; };'
+                    '(function(){var o=window.open;window.open=function(u){'
+                    'if(u){try{window.location.href=String(u);}catch(e){}return null;}'
+                    'return o?o.apply(window,arguments):null;};})();',
+                  )
+                  .catchError((Object error) {
+                    _logWebView('bridge_fail', {
+                      'type': error.runtimeType.toString(),
+                    });
+                  }),
             );
           },
           onPageFinished: (url) {
@@ -106,12 +130,30 @@ class _MainWebViewScreenState extends State<MainWebViewScreen> {
             // сработать onWebResourceError (Android WebView после ошибки всё равно
             // вызывает onPageFinished для своей внутренней страницы ошибки) —
             // заглушка должна остаться на экране, а не гаситься этим "успешным" finish.
+            _pageLoadTime.stop();
+            if (!_pageFailed) {
+              _logWebView('page_finished', {
+                'ms': _pageLoadTime.elapsedMilliseconds,
+              });
+            }
             setState(() => _loading = false);
             _onPendingPushChanged();
-            unawaited(_checkPageNotBlank());
+            if (defaultTargetPlatform != TargetPlatform.iOS) {
+              unawaited(_checkPageNotBlank());
+            }
           },
           onWebResourceError: (error) {
+            if (!mounted) return;
+            if (defaultTargetPlatform == TargetPlatform.iOS &&
+                error.errorCode == -999) {
+              return; // WebKit cancelled a navigation in favor of another.
+            }
             if (error.isForMainFrame ?? true) {
+              _logWebView('load_error', {
+                'code': error.errorCode,
+                'type': error.errorType?.name,
+                'ms': _pageLoadTime.elapsedMilliseconds,
+              });
               _showOfflinePlaceholder();
             }
           },
@@ -135,6 +177,7 @@ class _MainWebViewScreenState extends State<MainWebViewScreen> {
 
   @override
   void dispose() {
+    _logWebView('closed');
     MainWebViewScreen.isOpen = false;
     PushService.pendingPush.removeListener(_onPendingPushChanged);
     _loadTimeoutTimer?.cancel();
@@ -143,24 +186,41 @@ class _MainWebViewScreenState extends State<MainWebViewScreen> {
   }
 
   /// Решение по каждой навигации WebView. Логика:
-  /// - `.pdf` → внешний просмотрщик Google;
+  /// - `.pdf` → системный браузер на iOS, Google Viewer на Android;
   /// - http/https на СБП/банк-хост → отдать нативному приложению (иначе оплата
   ///   зависнет отрендеренной страницей);
   /// - прочий http/https → грузить в WebView;
   /// - любая другая схема (`bankXXX://`, `ozonbank://`, `intent://`, `tel:` …) →
   ///   отдать в ОС.
-  Future<NavigationDecision> _handleNavigation(NavigationRequest request) async {
+  Future<NavigationDecision> _handleNavigation(
+    NavigationRequest request,
+  ) async {
     final uri = Uri.tryParse(request.url);
     if (uri == null) return NavigationDecision.navigate;
 
-    if (request.url.toLowerCase().endsWith('.pdf')) {
-      _controller.loadRequest(Uri.parse(
-        'https://docs.google.com/gview?embedded=true&url=${Uri.encodeComponent(request.url)}',
-      ));
+    final isWeb = uri.scheme == 'http' || uri.scheme == 'https';
+    if (request.isMainFrame &&
+        isWeb &&
+        uri.path.toLowerCase().endsWith('.pdf')) {
+      _logWebView('pdf_requested');
+      if (defaultTargetPlatform == TargetPlatform.iOS) {
+        await _openExternally(uri, failMessage: 'Не удалось открыть документ.');
+      } else {
+        unawaited(
+          _controller
+              .loadRequest(
+                Uri.https('docs.google.com', '/gview', {
+                  'embedded': 'true',
+                  'url': uri.toString(),
+                }),
+              )
+              .catchError((Object error) {
+                _showOfflinePlaceholder();
+              }),
+        );
+      }
       return NavigationDecision.prevent;
     }
-
-    final isWeb = uri.scheme == 'http' || uri.scheme == 'https';
 
     if (isWeb) {
       if (request.isMainFrame && _isExternalHandoff(uri)) {
@@ -179,17 +239,24 @@ class _MainWebViewScreenState extends State<MainWebViewScreen> {
       'Не удалось открыть приложение банка. Установите приложение банка '
       '(Ozon Банк, Сбербанк, Т-Банк …) и повторите оплату.';
 
-  Future<void> _openExternally(Uri uri, {String failMessage = _bankFailMessage}) async {
-    final messenger = ScaffoldMessenger.of(context);
+  Future<void> _openExternally(
+    Uri uri, {
+    String failMessage = _bankFailMessage,
+  }) async {
+    if (!mounted) return;
     var opened = false;
     try {
       opened = await openExternalUrl(uri.toString());
     } catch (_) {
       opened = false;
     }
-    if (opened) return;
-    messenger.showSnackBar(
-      SnackBar(content: Text(failMessage), duration: const Duration(seconds: 5)),
+    if (opened || !mounted) return;
+    _logWebView('external_open_fail');
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(failMessage),
+        duration: const Duration(seconds: 5),
+      ),
     );
   }
 
@@ -226,11 +293,16 @@ class _MainWebViewScreenState extends State<MainWebViewScreen> {
   }
 
   void _beginPageLoad() {
+    _pageLoadTime
+      ..reset()
+      ..start();
     _pageFailed = false;
     if (mounted) setState(() => _loading = true);
     _loadTimeoutTimer?.cancel();
     _loadTimeoutTimer = Timer(_pageLoadTimeout, () {
-      if (_loading) _showOfflinePlaceholder();
+      if (!_loading) return;
+      _logWebView('timeout_error', {'ms': _pageLoadTime.elapsedMilliseconds});
+      _showOfflinePlaceholder();
     });
   }
 
@@ -264,6 +336,7 @@ class _MainWebViewScreenState extends State<MainWebViewScreen> {
 
   void _showOfflinePlaceholder() {
     _loadTimeoutTimer?.cancel();
+    _pageLoadTime.stop();
     if (!mounted) return;
     setState(() {
       _pageFailed = true;
@@ -272,8 +345,13 @@ class _MainWebViewScreenState extends State<MainWebViewScreen> {
   }
 
   void _reload() {
+    _logWebView('retry');
     _beginPageLoad();
-    _controller.reload();
+    unawaited(
+      _controller.reload().catchError((Object error) {
+        _showOfflinePlaceholder();
+      }),
+    );
   }
 
   Future<void> _refreshBadge() async {
@@ -285,9 +363,9 @@ class _MainWebViewScreenState extends State<MainWebViewScreen> {
   Future<void> _openVerification() async {
     // Экран уведомлений возвращает ссылку, если из истории тапнули по ссылке
     // на свой сайт: показывать её нужно здесь, в основном WebView.
-    final result = await Navigator.of(context).push(
-      MaterialPageRoute(builder: (_) => const PhoneVerificationScreen()),
-    );
+    final result = await Navigator.of(
+      context,
+    ).push(MaterialPageRoute(builder: (_) => const PhoneVerificationScreen()));
     _refreshBadge();
     if (result is String && mounted) await _openPushLink(result);
   }
@@ -298,9 +376,11 @@ class _MainWebViewScreenState extends State<MainWebViewScreen> {
       canPop: false,
       onPopInvokedWithResult: (didPop, _) async {
         if (didPop) return;
-        if (await _controller.canGoBack()) {
-          _controller.goBack();
-        } else if (mounted) {
+        final canGoBack = await _controller.canGoBack();
+        if (!context.mounted) return;
+        if (canGoBack) {
+          await _controller.goBack();
+        } else {
           Navigator.of(context).pop();
         }
       },
@@ -309,22 +389,16 @@ class _MainWebViewScreenState extends State<MainWebViewScreen> {
           child: Stack(
             children: [
               WebViewWidget(controller: _controller),
-              Positioned(
-                bottom: 16,
-                left: 16,
-                child: _homeButton(),
-              ),
-              Positioned(
-                bottom: 16,
-                right: 16,
-                child: _notificationsButton(),
-              ),
               if (_loading && !_pageFailed)
-                Container(
-                  color: Theme.of(context).colorScheme.surface,
-                  child: const Center(child: CircularProgressIndicator()),
+                const Positioned(
+                  top: 0,
+                  left: 0,
+                  right: 0,
+                  child: IgnorePointer(child: LinearProgressIndicator()),
                 ),
               if (_pageFailed) _offlineOverlay(),
+              Positioned(bottom: 16, left: 16, child: _homeButton()),
+              Positioned(bottom: 16, right: 16, child: _notificationsButton()),
             ],
           ),
         ),
@@ -346,14 +420,20 @@ class _MainWebViewScreenState extends State<MainWebViewScreen> {
       borderRadius: BorderRadius.circular(24),
       child: InkWell(
         borderRadius: BorderRadius.circular(24),
-        onTap: () => Navigator.of(context).popUntil((route) => route.isFirst),
+        onTap: () {
+          _logWebView('home_requested');
+          Navigator.of(context).popUntil((route) => route.isFirst);
+        },
         child: Padding(
           padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
           child: Row(
             mainAxisSize: MainAxisSize.min,
             children: [
-              Icon(Icons.home_outlined,
-                  size: 20, color: Theme.of(context).colorScheme.onSurface),
+              Icon(
+                Icons.home_outlined,
+                size: 20,
+                color: Theme.of(context).colorScheme.onSurface,
+              ),
               const SizedBox(width: 6),
               Text(
                 'На главную',
@@ -373,7 +453,9 @@ class _MainWebViewScreenState extends State<MainWebViewScreen> {
   /// "Уведомления" на LandingActivity.kt), а не сверху, как временная иконка
   /// verifyIcon в оригинальном MainActivity.kt.
   Widget _notificationsButton() {
-    final color = _hasUnread ? const Color(0xFFE53935) : const Color(0xFF555555);
+    final color = _hasUnread
+        ? const Color(0xFFE53935)
+        : const Color(0xFF555555);
     return Material(
       color: Theme.of(context).colorScheme.surface,
       shape: const CircleBorder(),
@@ -413,8 +495,11 @@ class _MainWebViewScreenState extends State<MainWebViewScreen> {
               width: double.infinity,
               height: 52,
               child: ElevatedButton(
-                onPressed: () => Navigator.of(context).pop(),
-                child: const Text('Вернуться на главную', style: TextStyle(fontSize: 16)),
+                onPressed: _reload,
+                child: const Text(
+                  'Повторить загрузку',
+                  style: TextStyle(fontSize: 16),
+                ),
               ),
             ),
           ],

@@ -9,11 +9,14 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:lombardspb/main.dart';
 
 const _connMethod = MethodChannel('dev.fluttercommunity.plus/connectivity');
-const _connEvent = EventChannel('dev.fluttercommunity.plus/connectivity_status');
+const _connEvent = EventChannel(
+  'dev.fluttercommunity.plus/connectivity_status',
+);
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
-  final messenger = TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+  final messenger =
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
 
   setUp(() {
     SharedPreferences.setMockInitialValues({});
@@ -24,7 +27,9 @@ void main() {
     });
     messenger.setMockStreamHandler(
       _connEvent,
-      MockStreamHandler.inline(onListen: (args, sink) => sink.success(<String>['wifi'])),
+      MockStreamHandler.inline(
+        onListen: (args, sink) => sink.success(<String>['wifi']),
+      ),
     );
   });
 
@@ -33,7 +38,9 @@ void main() {
     messenger.setMockStreamHandler(_connEvent, null);
   });
 
-  testWidgets('LombardApp поднимается и показывает MaterialApp', (tester) async {
+  testWidgets('LombardApp поднимается и показывает MaterialApp', (
+    tester,
+  ) async {
     await tester.pumpWidget(const LombardApp());
     await tester.pump();
     expect(find.byType(MaterialApp), findsOneWidget);
@@ -50,11 +57,39 @@ void main() {
     );
 
     await tester.pumpWidget(const LombardApp());
-    await tester.pump();       // первый кадр
-    await tester.pump();       // прилетел ответ PackageInfo → setState
+    await tester.pump(); // первый кадр
+    await tester.pump(); // прилетел ответ PackageInfo → setState
 
     // Номер сборки рядом с именем версии: по одному имени в поддержке не
     // понять, какая именно сборка у человека (2.0.0 покрывало 7, 8 и 9).
     expect(find.text('Версия 2.1.0 (11)'), findsOneWidget);
   });
+  testWidgets('главное меню использует две колонки на iPad и одну на iPhone', (
+    tester,
+  ) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(820, 1180);
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
+    await tester.pumpWidget(const LombardApp());
+    await tester.pumpAndSettle();
+
+    final services = find.widgetWithText(ElevatedButton, 'Наши услуги');
+    final cabinet = find.widgetWithText(ElevatedButton, 'Личный кабинет');
+    expect(tester.getTopLeft(services).dy, tester.getTopLeft(cabinet).dy);
+    expect(
+      tester.getTopLeft(services).dx,
+      lessThan(tester.getTopLeft(cabinet).dx),
+    );
+
+    tester.view.physicalSize = const Size(390, 844);
+    await tester.pumpAndSettle();
+
+    expect(tester.getTopLeft(services).dx, tester.getTopLeft(cabinet).dx);
+    expect(
+      tester.getTopLeft(services).dy,
+      lessThan(tester.getTopLeft(cabinet).dy),
+    );
+  }, variant: TargetPlatformVariant.only(TargetPlatform.iOS));
 }

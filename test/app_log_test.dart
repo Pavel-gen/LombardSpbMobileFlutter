@@ -31,6 +31,19 @@ void main() {
 
   Future<void> settle() => Future<void>.delayed(const Duration(milliseconds: 20));
 
+  test('large crash event retains valid JSON and the originating session', () async {
+    AppLog.httpClient = ok();
+    await AppLog.event('flutter_error', {'msg': 'x' * 3000, 'stack': 'frame'});
+    await settle();
+
+    final payload = jsonDecode(sent.single.body) as Map<String, dynamic>;
+    final event = (payload['events'] as List<dynamic>).single as Map<String, dynamic>;
+    expect(event['e'], 'flutter_error');
+    expect(event['session_id'], 'test-session');
+    expect(event['d']['truncated'], isTrue);
+    expect(event['d']['stack'], 'frame');
+  });
+
   test('event кладёт строку в кольцевой буфер', () async {
     AppLog.httpClient = ok();
     await AppLog.event('token_ok', {'attempt': 1});

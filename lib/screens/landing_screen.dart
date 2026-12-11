@@ -245,114 +245,135 @@ class _LandingScreenState extends State<LandingScreen>
       body: SafeArea(
         child: SingleChildScrollView(
           padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 16),
-          child: Column(
-            children: [
-              const SizedBox(height: 24),
-              // Чёрно-белая иконка "весы" — та же, что и в push-уведомлениях
-              // (ic_stat_name.xml из оригинального NativePushService.kt),
-              // цвет подстраивается под тему (чёрный на светлой, белый на тёмной).
-              SvgPicture.asset(
-                'assets/images/ic_scales.svg',
-                width: 140,
-                height: 140,
-                colorFilter: ColorFilter.mode(
-                  Theme.of(context).colorScheme.onSurface,
-                  BlendMode.srcIn,
-                ),
-              ),
-              const SizedBox(height: 24),
-              const Text('Ломбард', style: TextStyle(fontSize: 26)),
-              Padding(
-                padding: const EdgeInsets.only(top: 8, bottom: 32),
-                child: Text(
-                  'Ваш личный финансовый помощник',
-                  style: TextStyle(fontSize: 14, color: Colors.grey.shade600),
-                  textAlign: TextAlign.center,
-                ),
-              ),
-              if (_online) ...[
-                Padding(
-                  padding: const EdgeInsets.only(bottom: 12),
-                  child: _actionButton('Наши услуги', _openContent),
-                ),
-                Padding(
-                  padding: const EdgeInsets.only(bottom: 12),
-                  child: _actionButton('Личный кабинет', _openCabinet),
-                ),
-              ] else
-                const Padding(
-                  padding: EdgeInsets.only(bottom: 16),
-                  child: Text(
-                    'Нет подключения к интернету. Доступны калькулятор и уведомления.',
-                    style: TextStyle(fontSize: 13, color: Color(0xFFF57C00)),
-                    textAlign: TextAlign.center,
+          child: Center(
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 760),
+              child: Column(
+                children: [
+                  const SizedBox(height: 24),
+                  // Чёрно-белая иконка "весы" — та же, что и в push-уведомлениях
+                  // (ic_stat_name.xml из оригинального NativePushService.kt),
+                  // цвет подстраивается под тему (чёрный на светлой, белый на тёмной).
+                  SvgPicture.asset(
+                    'assets/images/ic_scales.svg',
+                    width: 140,
+                    height: 140,
+                    colorFilter: ColorFilter.mode(
+                      Theme.of(context).colorScheme.onSurface,
+                      BlendMode.srcIn,
+                    ),
                   ),
-                ),
-              Padding(
-                padding: const EdgeInsets.only(bottom: 12),
-                child: _actionButton(
-                  'Калькулятор займа',
-                  () => Navigator.of(context).push(
-                    MaterialPageRoute(builder: (_) => const CalculatorScreen()),
+                  const SizedBox(height: 24),
+                  const Text('Ломбард', style: TextStyle(fontSize: 26)),
+                  Padding(
+                    padding: const EdgeInsets.only(top: 8, bottom: 32),
+                    child: Text(
+                      'Ваш личный финансовый помощник',
+                      style: TextStyle(
+                        fontSize: 14,
+                        color: Colors.grey.shade600,
+                      ),
+                      textAlign: TextAlign.center,
+                    ),
                   ),
-                ),
-              ),
-              Padding(
-                padding: const EdgeInsets.only(bottom: 24),
-                child: Stack(
-                  clipBehavior: Clip.none,
-                  children: [
-                    _actionButton('Уведомления', _openVerification),
-                    if (_unreadCount > 0)
-                      Positioned(
-                        top: -4,
-                        right: -4,
-                        child: Container(
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 6,
-                            vertical: 2,
-                          ),
-                          decoration: BoxDecoration(
-                            color: Colors.red,
-                            borderRadius: BorderRadius.circular(10),
-                          ),
-                          child: Text(
-                            '$_unreadCount',
-                            style: const TextStyle(
-                              color: Colors.white,
-                              fontSize: 11,
+                  if (!_online)
+                    const Padding(
+                      padding: EdgeInsets.only(bottom: 16),
+                      child: Text(
+                        'Нет подключения к интернету. Доступны калькулятор и уведомления.',
+                        style: TextStyle(
+                          fontSize: 13,
+                          color: Color(0xFFF57C00),
+                        ),
+                        textAlign: TextAlign.center,
+                      ),
+                    ),
+                  LayoutBuilder(
+                    builder: (context, menu) {
+                      const gap = 12.0;
+                      final itemWidth = menu.maxWidth >= 552
+                          ? (menu.maxWidth - gap) / 2
+                          : menu.maxWidth;
+                      final actions = [
+                        if (_online) ...[
+                          _actionButton('Наши услуги', _openContent),
+                          _actionButton('Личный кабинет', _openCabinet),
+                        ],
+                        _actionButton(
+                          'Калькулятор займа',
+                          () => Navigator.of(context).push(
+                            MaterialPageRoute(
+                              builder: (_) => const CalculatorScreen(),
                             ),
                           ),
                         ),
-                      ),
-                  ],
-                ),
-              ),
-              Text(
-                'lombard.center',
-                style: TextStyle(fontSize: 12, color: Colors.grey.shade400),
-              ),
-              if (_appVersion.isNotEmpty)
-                Padding(
-                  padding: const EdgeInsets.only(top: 10),
-                  child: Text(
-                    _appVersion,
-                    textAlign: TextAlign.center,
-                    style: TextStyle(
-                      fontSize: 13,
-                      fontWeight: FontWeight.w600,
-                      letterSpacing: 0.4,
-                      // Тот же красный, что у точки непрочитанного уведомления
-                      // выше, — палитра остаётся единой. На тёмной теме берём
-                      // более светлый оттенок: насыщенный красный на чёрном
-                      // фоне читается плохо.
-                      color: Theme.of(context).brightness == Brightness.dark
-                          ? const Color(0xFFEF5350)
-                          : const Color(0xFFE53935),
-                    ),
+                        Stack(
+                          clipBehavior: Clip.none,
+                          children: [
+                            _actionButton('Уведомления', _openVerification),
+                            if (_unreadCount > 0)
+                              Positioned(
+                                top: -4,
+                                right: -4,
+                                child: Container(
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 6,
+                                    vertical: 2,
+                                  ),
+                                  decoration: BoxDecoration(
+                                    color: Colors.red,
+                                    borderRadius: BorderRadius.circular(10),
+                                  ),
+                                  child: Text(
+                                    '$_unreadCount',
+                                    style: const TextStyle(
+                                      color: Colors.white,
+                                      fontSize: 11,
+                                    ),
+                                  ),
+                                ),
+                              ),
+                          ],
+                        ),
+                      ];
+                      return Wrap(
+                        spacing: gap,
+                        runSpacing: gap,
+                        children: [
+                          for (final action in actions)
+                            SizedBox(width: itemWidth, child: action),
+                        ],
+                      );
+                    },
                   ),
-                ),
-            ],
+                  const SizedBox(height: 24),
+                  Text(
+                    'lombard.center',
+                    style: TextStyle(fontSize: 12, color: Colors.grey.shade400),
+                  ),
+                  if (_appVersion.isNotEmpty)
+                    Padding(
+                      padding: const EdgeInsets.only(top: 10),
+                      child: Text(
+                        _appVersion,
+                        textAlign: TextAlign.center,
+                        style: TextStyle(
+                          fontSize: 13,
+                          fontWeight: FontWeight.w600,
+                          letterSpacing: 0.4,
+                          // Тот же красный, что у точки непрочитанного уведомления
+                          // выше, — палитра остаётся единой. На тёмной теме берём
+                          // более светлый оттенок: насыщенный красный на чёрном
+                          // фоне читается плохо.
+                          color: Theme.of(context).brightness == Brightness.dark
+                              ? const Color(0xFFEF5350)
+                              : const Color(0xFFE53935),
+                        ),
+                      ),
+                    ),
+                ],
+              ),
+            ),
           ),
         ),
       ),
