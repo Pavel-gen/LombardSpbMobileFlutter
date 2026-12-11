@@ -67,14 +67,14 @@ jobs:
         id: build
         run: |
           set -o pipefail
-          flutter build ipa --release --build-number=20 --export-options-plist="$RUNNER_TEMP/export_options.plist" 2>&1 | tee ios-build.log
+          flutter build ipa --release --build-number=21 --export-options-plist="$RUNNER_TEMP/export_options.plist" 2>&1 | tee ios-build.log
       - name: Verify signature and production push entitlement
         run: |
           mkdir -p releases/ios
-          cp build/ios/ipa/*.ipa releases/ios/LombardSpb-2.1.0-20-APPSTORE-SIGNED.ipa
-          python3 tool/verify_ios_signature.py releases/ios/LombardSpb-2.1.0-20-APPSTORE-SIGNED.ipa 20 27.2
+          cp build/ios/ipa/*.ipa releases/ios/LombardSpb-2.1.0-21-APPSTORE-SIGNED.ipa
+          python3 tool/verify_ios_signature.py releases/ios/LombardSpb-2.1.0-21-APPSTORE-SIGNED.ipa 21 27.2
           cd releases/ios
-          shasum -a 256 LombardSpb-2.1.0-20-APPSTORE-SIGNED.ipa > SHA256SUMS-SIGNED.txt
+          shasum -a 256 LombardSpb-2.1.0-21-APPSTORE-SIGNED.ipa > SHA256SUMS-SIGNED.txt
       - uses: actions/upload-artifact@v4
         if: always() && steps.build.outcome == 'success'
         with:
@@ -104,7 +104,7 @@ jobs:
           (Path.home()/'Library/MobileDevice/Provisioning Profiles/lombard.mobileprovision').unlink(missing_ok=True)
           PY
       - name: Configure App Store Connect API key
-        if: github.ref_name == 'build/ios-testflight-20'
+        if: github.ref_name == 'build/ios-testflight-21'
         env:
           ASC_PRIVATE_KEY: ${{ secrets.LOMBARD_ASC_API_PRIVATE_KEY }}
         run: |
@@ -120,16 +120,16 @@ jobs:
           path.chmod(0o600)
           PY
       - name: Upload to App Store Connect
-        if: github.ref_name == 'build/ios-testflight-20'
+        if: github.ref_name == 'build/ios-testflight-21'
         run: |
           set -o pipefail
           xcrun altool --upload-app --type ios \
-            --file releases/ios/LombardSpb-2.1.0-20-APPSTORE-SIGNED.ipa \
+            --file releases/ios/LombardSpb-2.1.0-21-APPSTORE-SIGNED.ipa \
             --apiKey 9CLQD47AGY \
             --apiIssuer 15117dfd-83da-4ce8-99d0-a5b3c62c76a7 \
             --output-format json 2>&1 | tee testflight-upload.log
       - name: Save upload result
-        if: always() && github.ref_name == 'build/ios-testflight-20'
+        if: always() && github.ref_name == 'build/ios-testflight-21'
         uses: actions/upload-artifact@v4
         with:
           name: testflight-upload-log
@@ -137,7 +137,7 @@ jobs:
           if-no-files-found: ignore
           retention-days: 14
       - name: Remove temporary API key
-        if: always() && github.ref_name == 'build/ios-testflight-20'
+        if: always() && github.ref_name == 'build/ios-testflight-21'
         run: |
           python3 - <<'PY'
           from pathlib import Path

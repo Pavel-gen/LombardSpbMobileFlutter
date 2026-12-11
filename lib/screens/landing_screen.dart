@@ -288,63 +288,48 @@ class _LandingScreenState extends State<LandingScreen>
                         textAlign: TextAlign.center,
                       ),
                     ),
-                  LayoutBuilder(
-                    builder: (context, menu) {
-                      const gap = 12.0;
-                      final itemWidth = menu.maxWidth >= 552
-                          ? (menu.maxWidth - gap) / 2
-                          : menu.maxWidth;
-                      final actions = [
-                        if (_online) ...[
-                          _actionButton('Наши услуги', _openContent),
-                          _actionButton('Личный кабинет', _openCabinet),
-                        ],
-                        _actionButton(
-                          'Калькулятор займа',
-                          () => Navigator.of(context).push(
-                            MaterialPageRoute(
-                              builder: (_) => const CalculatorScreen(),
+                  if (_online) ...[
+                    _actionButton('Наши услуги', _openContent),
+                    const SizedBox(height: 12),
+                    _actionButton('Личный кабинет', _openCabinet),
+                    const SizedBox(height: 12),
+                  ],
+                  _actionButton(
+                    'Калькулятор займа',
+                    () => Navigator.of(context).push(
+                      MaterialPageRoute(
+                        builder: (_) => const CalculatorScreen(),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(height: 12),
+                  Stack(
+                    clipBehavior: Clip.none,
+                    children: [
+                      _actionButton('Уведомления', _openVerification),
+                      if (_unreadCount > 0)
+                        Positioned(
+                          top: -4,
+                          right: -4,
+                          child: Container(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 6,
+                              vertical: 2,
+                            ),
+                            decoration: BoxDecoration(
+                              color: Colors.red,
+                              borderRadius: BorderRadius.circular(10),
+                            ),
+                            child: Text(
+                              '$_unreadCount',
+                              style: const TextStyle(
+                                color: Colors.white,
+                                fontSize: 11,
+                              ),
                             ),
                           ),
                         ),
-                        Stack(
-                          clipBehavior: Clip.none,
-                          children: [
-                            _actionButton('Уведомления', _openVerification),
-                            if (_unreadCount > 0)
-                              Positioned(
-                                top: -4,
-                                right: -4,
-                                child: Container(
-                                  padding: const EdgeInsets.symmetric(
-                                    horizontal: 6,
-                                    vertical: 2,
-                                  ),
-                                  decoration: BoxDecoration(
-                                    color: Colors.red,
-                                    borderRadius: BorderRadius.circular(10),
-                                  ),
-                                  child: Text(
-                                    '$_unreadCount',
-                                    style: const TextStyle(
-                                      color: Colors.white,
-                                      fontSize: 11,
-                                    ),
-                                  ),
-                                ),
-                              ),
-                          ],
-                        ),
-                      ];
-                      return Wrap(
-                        spacing: gap,
-                        runSpacing: gap,
-                        children: [
-                          for (final action in actions)
-                            SizedBox(width: itemWidth, child: action),
-                        ],
-                      );
-                    },
+                    ],
                   ),
                   const SizedBox(height: 24),
                   Text(

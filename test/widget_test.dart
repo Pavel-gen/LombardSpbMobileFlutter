@@ -64,9 +64,7 @@ void main() {
     // понять, какая именно сборка у человека (2.0.0 покрывало 7, 8 и 9).
     expect(find.text('Версия 2.1.0 (11)'), findsOneWidget);
   });
-  testWidgets('главное меню использует две колонки на iPad и одну на iPhone', (
-    tester,
-  ) async {
+  testWidgets('главное меню в одну колонку и шире на iPad', (tester) async {
     tester.view.devicePixelRatio = 1;
     tester.view.physicalSize = const Size(820, 1180);
     addTearDown(tester.view.resetPhysicalSize);
@@ -77,14 +75,16 @@ void main() {
 
     final services = find.widgetWithText(ElevatedButton, 'Наши услуги');
     final cabinet = find.widgetWithText(ElevatedButton, 'Личный кабинет');
-    expect(tester.getTopLeft(services).dy, tester.getTopLeft(cabinet).dy);
+    final tabletWidth = tester.getSize(services).width;
+    expect(tester.getTopLeft(services).dx, tester.getTopLeft(cabinet).dx);
     expect(
-      tester.getTopLeft(services).dx,
-      lessThan(tester.getTopLeft(cabinet).dx),
+      tester.getTopLeft(services).dy,
+      lessThan(tester.getTopLeft(cabinet).dy),
     );
 
     tester.view.physicalSize = const Size(390, 844);
     await tester.pumpAndSettle();
+    expect(tabletWidth, greaterThan(tester.getSize(services).width));
 
     expect(tester.getTopLeft(services).dx, tester.getTopLeft(cabinet).dx);
     expect(

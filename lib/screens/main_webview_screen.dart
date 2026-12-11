@@ -64,6 +64,7 @@ class _MainWebViewScreenState extends State<MainWebViewScreen> {
   bool _loading = true;
   bool _pageFailed = false;
   bool _hasUnread = false;
+  bool _showingPdf = false;
   Timer? _loadTimeoutTimer;
   final _pageLoadTime = Stopwatch();
   static int _nextViewId = 0;
@@ -93,6 +94,10 @@ class _MainWebViewScreenState extends State<MainWebViewScreen> {
             if (!mounted) return;
             _beginPageLoad();
             _logWebView('page_started');
+            _showingPdf =
+                defaultTargetPlatform == TargetPlatform.iOS &&
+                _isPdf(Uri.tryParse(url));
+            if (_showingPdf) return;
             // 1) Синхронная замена addJavascriptInterface("Android", isApp()) —
             //    JavaScriptChannel в webview_flutter асинхронный (postMessage),
             //    поэтому сайту отдаём обычный синхронный метод через инъекцию JS.
@@ -185,53 +190,73 @@ class _MainWebViewScreenState extends State<MainWebViewScreen> {
     super.dispose();
   }
 
-  /// Решение по каждой навигации WebView. Логика:
-  /// - `.pdf` → системный браузер на iOS, Google Viewer на Android;
-  /// - http/https на СБП/банк-хост → отдать нативному приложению (иначе оплата
-  ///   зависнет отрендеренной страницей);
-  /// - прочий http/https → грузить в WebView;
-  /// - любая другая схема (`bankXXX://`, `ozonbank://`, `intent://`, `tel:` …) →
-  ///   отдать в ОС.
+  static bool _isPdf(Uri? uri) =>
+      uri != null &&
+      (uri.scheme == 'https' || uri.scheme == 'http') &&
+      uri.path.toLowerCase().endsWith('.pdf');
+
   Future<NavigationDecision> _handleNavigation(
     NavigationRequest request,
   ) async {
     final uri = Uri.tryParse(request.url);
     if (uri == null) return NavigationDecision.navigate;
 
-    final isWeb = uri.scheme == 'http' || uri.scheme == 'https';
-    if (request.isMainFrame &&
-        isWeb &&
-        uri.path.toLowerCase().endsWith('.pdf')) {
+    if (request.isMainFrame && _isPdf(uri)) {
       _logWebView('pdf_requested');
+      // WKWebView отображает PDF прямо в текущем окне.
       if (defaultTargetPlatform == TargetPlatform.iOS) {
-        await _openExternally(uri, failMessage: 'Не удалось открыть документ.');
-      } else {
-        unawaited(
-          _controller
-              .loadRequest(
-                Uri.https('docs.google.com', '/gview', {
-                  'embedded': 'true',
-                  'url': uri.toString(),
-                }),
-              )
-              .catchError((Object error) {
-                _showOfflinePlaceholder();
-              }),
-        );
+        return NavigationDecision.navigate;
       }
+      unawaited(
+        _controller
+            .loadRequest(
+              Uri.https('docs.google.com', '/gview', {
+                'embedded': 'true',
+                'url': uri.toString(),
+              }),
+            )
+            .catchError((Object error) {
+              _showOfflinePlaceholder();
+            }),
+      );
       return NavigationDecision.prevent;
     }
 
-    if (isWeb) {
-      if (request.isMainFrame && _isExternalHandoff(uri)) {
-        await _openExternally(uri);
-        return NavigationDecision.prevent;
-      }
-      return NavigationDecision.navigate;
+    switch (uri.scheme) {
+      case 'https':
+      case 'http':
+        if (request.isMainFrame && _isExternalHandoff(uri)) {
+          final host = uri.host.toLowerCase();
+          final store =
+              host == 'play.google.com' ||
+              host == 'rustore.ru' ||
+              host == 'www.rustore.ru';
+          await _openExternally(
+            uri,
+            failMessage: store
+                ? 'Не удалось открыть магазин приложений.'
+                : _bankFailMessage,
+          );
+          return NavigationDecision.prevent;
+        }
+        return NavigationDecision.navigate;
+      case '':
+      case 'about':
+      case 'blob':
+      case 'data':
+      case 'javascript':
+        return NavigationDecision.navigate;
     }
 
-    // Не http/https — это deep link приложения (банк, СБП, звонок, почта).
-    await _openExternally(uri);
+    final bank = RegExp(
+      r'^(?:bank[0-9]+|sberbankonline|sbol|tinkoffbank|ozonbank|sbp)$',
+    ).hasMatch(uri.scheme);
+    if (request.isMainFrame || bank) {
+      await _openExternally(
+        uri,
+        failMessage: bank ? _bankFailMessage : 'Не удалось открыть ссылку.',
+      );
+    }
     return NavigationDecision.prevent;
   }
 
@@ -239,10 +264,7 @@ class _MainWebViewScreenState extends State<MainWebViewScreen> {
       'Не удалось открыть приложение банка. Установите приложение банка '
       '(Ozon Банк, Сбербанк, Т-Банк …) и повторите оплату.';
 
-  Future<void> _openExternally(
-    Uri uri, {
-    String failMessage = _bankFailMessage,
-  }) async {
+  Future<void> _openExternally(Uri uri, {required String failMessage}) async {
     if (!mounted) return;
     var opened = false;
     try {
@@ -370,21 +392,30 @@ class _MainWebViewScreenState extends State<MainWebViewScreen> {
     if (result is String && mounted) await _openPushLink(result);
   }
 
+  Future<void> _goBack() async {
+    final canGoBack = await _controller.canGoBack();
+    if (!mounted) return;
+    if (canGoBack) {
+      await _controller.goBack();
+    } else {
+      Navigator.of(context).pop();
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     return PopScope(
       canPop: false,
       onPopInvokedWithResult: (didPop, _) async {
-        if (didPop) return;
-        final canGoBack = await _controller.canGoBack();
-        if (!context.mounted) return;
-        if (canGoBack) {
-          await _controller.goBack();
-        } else {
-          Navigator.of(context).pop();
-        }
+        if (!didPop) await _goBack();
       },
       child: Scaffold(
+        appBar: _showingPdf
+            ? AppBar(
+                title: const Text('Документ'),
+                leading: BackButton(onPressed: _goBack),
+              )
+            : null,
         body: SafeArea(
           child: Stack(
             children: [
