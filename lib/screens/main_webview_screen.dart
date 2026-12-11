@@ -33,7 +33,7 @@ class MainWebViewScreen extends StatefulWidget {
 }
 
 class _MainWebViewScreenState extends State<MainWebViewScreen> {
-  static const _pageLoadTimeout = Duration(seconds: 15);
+  static const _pageLoadIdleTimeout = Duration(seconds: 15);
   static const _homeUrl = 'https://lombard.center/';
 
   /// https-хосты, которые ОБЯЗАНЫ открываться нативным приложением/системным
@@ -63,6 +63,10 @@ class _MainWebViewScreenState extends State<MainWebViewScreen> {
   late final StreamSubscription<List<ConnectivityResult>> _connSub;
 
   bool _loading = true;
+  bool _loadStalled = false;
+  int _loadProgress = 0;
+  bool _autoRetried = false;
+  late Uri? _loadingUrl = Uri.tryParse(widget.initialUrl ?? _homeUrl);
   bool _pageFailed = false;
   bool _hasUnread = false;
   bool _showingPdf = false;
@@ -94,6 +98,7 @@ class _MainWebViewScreenState extends State<MainWebViewScreen> {
         NavigationDelegate(
           onPageStarted: (url) {
             if (!mounted) return;
+            _loadingUrl = Uri.tryParse(url);
             _beginPageLoad();
             _logWebView('page_started');
             _showingPdf =
@@ -129,6 +134,7 @@ class _MainWebViewScreenState extends State<MainWebViewScreen> {
                   }),
             );
           },
+          onProgress: _onLoadProgress,
           onPageFinished: (url) {
             _loadTimeoutTimer?.cancel();
             if (!mounted) return;
@@ -143,7 +149,11 @@ class _MainWebViewScreenState extends State<MainWebViewScreen> {
                 'ms': _pageLoadTime.elapsedMilliseconds,
               });
             }
-            setState(() => _loading = false);
+            setState(() {
+              _loading = false;
+              _loadStalled = false;
+              if (!_pageFailed) _autoRetried = false;
+            });
             _onPendingPushChanged();
             if (defaultTargetPlatform != TargetPlatform.iOS) {
               unawaited(_checkPageNotBlank());
@@ -337,14 +347,68 @@ class _MainWebViewScreenState extends State<MainWebViewScreen> {
     _pageLoadTime
       ..reset()
       ..start();
-    _pageFailed = false;
-    if (mounted) setState(() => _loading = true);
-    _loadTimeoutTimer?.cancel();
-    _loadTimeoutTimer = Timer(_pageLoadTimeout, () {
-      if (!_loading) return;
-      _logWebView('timeout_error', {'ms': _pageLoadTime.elapsedMilliseconds});
-      _showOfflinePlaceholder();
+    setState(() {
+      _pageFailed = false;
+      _loading = true;
+      _loadStalled = false;
+      _loadProgress = 0;
     });
+    _watchLoadProgress();
+  }
+
+  void _onLoadProgress(int progress) {
+    if (!mounted || !_loading || _pageFailed || progress <= _loadProgress) {
+      return;
+    }
+    setState(() {
+      _loadProgress = progress;
+      _loadStalled = false;
+    });
+    _watchLoadProgress();
+  }
+
+  void _watchLoadProgress() {
+    _loadTimeoutTimer?.cancel();
+    if (_loadProgress >= 100) return;
+    _loadTimeoutTimer = Timer(_pageLoadIdleTimeout, () {
+      if (!mounted || !_loading || _pageFailed) return;
+      _logWebView('load_stalled', {
+        'ms': _pageLoadTime.elapsedMilliseconds,
+        'progress': _loadProgress,
+      });
+      final url = _loadingUrl;
+      if (_loadProgress == 0 &&
+          !_autoRetried &&
+          url != null &&
+          _canAutoRetry(url)) {
+        _autoRetried = true;
+        _logWebView('auto_retry');
+        _beginPageLoad();
+        unawaited(
+          _controller.loadRequest(url).catchError((Object error) {
+            _showOfflinePlaceholder();
+          }),
+        );
+        return;
+      }
+      // A slow request may still finish. Keep the page visible and clickable.
+      setState(() => _loadStalled = true);
+    });
+  }
+
+  // Replay only public pages as a fresh GET. Account and payment flows may
+  // have pending form data or one-time links.
+  bool _canAutoRetry(Uri url) {
+    if (url.scheme != 'https' || url.hasQuery) return false;
+    final path = url.path.isEmpty ? '/' : url.path;
+    if (url.host == 'shop.lombard.center') return path == '/';
+    return url.host == 'lombard.center' &&
+        const {
+          '/',
+          '/about-company/',
+          '/branch-addresses/',
+          '/novosti-komanii/',
+        }.contains(path);
   }
 
   /// Ловит случай, когда WebView сам не увидел ошибки (`onPageFinished`
@@ -382,10 +446,12 @@ class _MainWebViewScreenState extends State<MainWebViewScreen> {
     setState(() {
       _pageFailed = true;
       _loading = false;
+      _loadStalled = false;
     });
   }
 
   void _reload() {
+    _autoRetried = false;
     _logWebView('retry');
     _beginPageLoad();
     unawaited(
@@ -439,12 +505,29 @@ class _MainWebViewScreenState extends State<MainWebViewScreen> {
           child: Stack(
             children: [
               WebViewWidget(controller: _controller),
-              if (_loading && !_pageFailed)
-                const Positioned(
+              if (_loading && !_loadStalled && _loadProgress < 100)
+                Positioned(
                   top: 0,
                   left: 0,
                   right: 0,
-                  child: IgnorePointer(child: LinearProgressIndicator()),
+                  child: IgnorePointer(
+                    child: LinearProgressIndicator(
+                      value: _loadProgress == 0 ? null : _loadProgress / 100,
+                    ),
+                  ),
+                ),
+              if (_loadStalled)
+                Positioned(
+                  top: 8,
+                  right: 8,
+                  child: Material(
+                    elevation: 2,
+                    borderRadius: BorderRadius.circular(24),
+                    child: TextButton(
+                      onPressed: _reload,
+                      child: const Text('Повторить загрузку'),
+                    ),
+                  ),
                 ),
               if (_pageFailed) _offlineOverlay(),
               Positioned(bottom: 16, left: 16, child: _homeButton()),
