@@ -12,6 +12,7 @@ import '../services/push_storage.dart';
 import '../utils/external_link.dart';
 import '../utils/link_parser.dart';
 import '../widgets/push_dialog.dart';
+import 'pdf_document_screen.dart';
 import 'phone_verification_screen.dart';
 
 /// Полноэкранный WebView сайта lombard.center — аналог MainActivity.kt.
@@ -65,6 +66,7 @@ class _MainWebViewScreenState extends State<MainWebViewScreen> {
   bool _pageFailed = false;
   bool _hasUnread = false;
   bool _showingPdf = false;
+  bool _documentRouteOpen = false;
   Timer? _loadTimeoutTimer;
   final _pageLoadTime = Stopwatch();
   static int _nextViewId = 0;
@@ -203,8 +205,13 @@ class _MainWebViewScreenState extends State<MainWebViewScreen> {
 
     if (request.isMainFrame && _isPdf(uri)) {
       _logWebView('pdf_requested');
-      // WKWebView отображает PDF прямо в текущем окне.
       if (defaultTargetPlatform == TargetPlatform.iOS) {
+        if (uri.scheme == 'https' &&
+            uri.host == 'lombard.center' &&
+            uri.path.startsWith('/assets/docs/')) {
+          unawaited(_openDocument(uri));
+          return NavigationDecision.prevent;
+        }
         return NavigationDecision.navigate;
       }
       unawaited(
@@ -258,6 +265,18 @@ class _MainWebViewScreenState extends State<MainWebViewScreen> {
       );
     }
     return NavigationDecision.prevent;
+  }
+
+  Future<void> _openDocument(Uri uri) async {
+    if (!mounted || _documentRouteOpen) return;
+    _documentRouteOpen = true;
+    try {
+      await Navigator.of(context).push<void>(
+        MaterialPageRoute(builder: (_) => PdfDocumentScreen(url: uri)),
+      );
+    } finally {
+      _documentRouteOpen = false;
+    }
   }
 
   static const _bankFailMessage =
