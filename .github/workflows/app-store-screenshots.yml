@@ -1,4 +1,4 @@
-﻿name: App Store screenshots for build 23
+name: App Store screenshots for build 23
 on:
   push:
     branches: ['capture/app-store-build23']
@@ -43,10 +43,10 @@ jobs:
           xcrun simctl status_bar "$SIM" override --time '9:41' --dataNetwork wifi --wifiMode active --wifiBars 3 --cellularMode active --cellularBars 4 --batteryState unplugged --batteryLevel 100
           xcrun simctl install "$SIM" build/ios/iphonesimulator/Runner.app
           mkdir -p screenshots
-          maestro --device "$SIM" test tool/app-store-screenshots.yaml
+          maestro --device "$SIM" test --test-output-dir "$PWD/screenshots" tool/app-store-screenshots.yaml
       - uses: actions/upload-artifact@v4
         if: always()
         with:
           name: build23-${{ matrix.label }}
-          path: screenshots/*.png
+          path: screenshots/**/*.png
           if-no-files-found: error
