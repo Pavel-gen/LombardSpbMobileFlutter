@@ -1,4 +1,4 @@
-﻿import 'package:flutter/material.dart';
+import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:integration_test/integration_test.dart';
 import 'package:lombardspb/main.dart' as app;
@@ -35,6 +35,9 @@ void main() {
     await tester.tap(calculator);
     await tester.pumpAndSettle();
     expect(find.text('Металл:'), findsOneWidget);
+    await tester.enterText(find.byType(TextField).first, '3.5');
+    FocusManager.instance.primaryFocus?.unfocus();
+    await tester.pumpAndSettle();
     await binding.takeScreenshot('02-calculator');
     await tester.pageBack();
     await tester.pumpAndSettle();
