@@ -1,0 +1,37 @@
+﻿appId: best.app.lombardspb
+---
+- launchApp
+- runFlow:
+    when:
+      visible: "Понятно"
+    commands:
+      - tapOn: "Понятно"
+- runFlow:
+    when:
+      visible: "Не разрешать"
+    commands:
+      - tapOn: "Не разрешать"
+- runFlow:
+    when:
+      visible: "Don.t Allow"
+    commands:
+      - tapOn: "Don.t Allow"
+- extendedWaitUntil:
+    visible: "Наши услуги"
+    timeout: 60000
+- takeScreenshot: screenshots/01-home
+- tapOn: "Калькулятор займа"
+- assertVisible: "Калькулятор займа"
+- takeScreenshot: screenshots/02-calculator
+- launchApp:
+    stopApp: true
+- tapOn: "Личный кабинет"
+- waitForAnimationToEnd:
+    timeout: 12000
+- takeScreenshot: screenshots/03-cabinet
+- launchApp:
+    stopApp: true
+- tapOn: "Наши услуги"
+- waitForAnimationToEnd:
+    timeout: 12000
+- takeScreenshot: screenshots/04-services

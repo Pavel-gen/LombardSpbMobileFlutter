@@ -1,0 +1,52 @@
+﻿name: App Store screenshots for build 23
+on:
+  push:
+    branches: ['capture/app-store-build23']
+permissions:
+  contents: read
+jobs:
+  screenshots:
+    runs-on: xcode-27
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - device: iPhone 16 Pro
+            label: iphone-medium
+          - device: iPad Pro 13-inch (M4)
+            label: ipad-13
+    steps:
+      - uses: actions/checkout@v4
+      - name: Select Xcode
+        run: |
+          sudo xcode-select --switch /Applications/Xcode_27.2.app/Contents/Developer
+          xcrun simctl list devices available
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.47.1'
+          channel: stable
+          cache: true
+      - name: Build simulator app
+        run: flutter build ios --simulator --debug
+      - name: Install Maestro
+        run: |
+          curl --fail --silent --show-error --location https://get.maestro.mobile.dev | bash
+          echo "$HOME/.maestro/bin" >> "$GITHUB_PATH"
+      - name: Boot and capture
+        env:
+          DEVICE: ${{ matrix.device }}
+        run: |
+          SIM=$(xcrun simctl list devices available -j | python3 -c 'import json,os,sys; ds=json.load(sys.stdin)["devices"]; print(next(d["udid"] for runtime in reversed(list(ds.values())) for d in runtime if d["name"]==os.environ["DEVICE"]))')
+          xcrun simctl boot "$SIM"
+          xcrun simctl bootstatus "$SIM" -b
+          xcrun simctl status_bar "$SIM" override --time '9:41' --dataNetwork wifi --wifiMode active --wifiBars 3 --cellularMode active --cellularBars 4 --batteryState unplugged --batteryLevel 100
+          xcrun simctl install "$SIM" build/ios/iphonesimulator/Runner.app
+          mkdir -p screenshots
+          maestro --device "$SIM" test tool/app-store-screenshots.yaml
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: build23-${{ matrix.label }}
+          path: screenshots/*.png
+          if-no-files-found: error
