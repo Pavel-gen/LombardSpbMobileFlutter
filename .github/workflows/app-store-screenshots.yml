@@ -42,7 +42,7 @@ jobs:
           SIM=$(xcrun simctl list devices available -j | python3 -c 'import json,os,sys; ds=json.load(sys.stdin)["devices"]; print(next(d["udid"] for runtime in reversed(list(ds.values())) for d in runtime if d["name"]==os.environ["DEVICE"]))')
           xcrun simctl boot "$SIM"
           xcrun simctl bootstatus "$SIM" -b
-          xcrun simctl status_bar "$SIM" override --time '9:41' --dataNetwork wifi --wifiMode active --wifiBars 3 --cellularMode active --cellularBars 4 --batteryState unplugged --batteryLevel 100
+          xcrun simctl status_bar "$SIM" override --time '9:41' --dataNetwork wifi --wifiMode active --wifiBars 3 --cellularMode active --cellularBars 4 --batteryState discharging --batteryLevel 100 || true
           xcrun simctl install "$SIM" build/ios/iphonesimulator/Runner.app
           mkdir -p screenshots
           maestro --device "$SIM" test --test-output-dir "$PWD/screenshots" tool/app-store-screenshots.yaml
