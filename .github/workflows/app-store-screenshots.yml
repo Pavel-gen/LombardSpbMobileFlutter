@@ -1,28 +1,25 @@
 name: App Store screenshots for build 23
 on:
   push:
-    branches: ['capture/app-store-build23']
+    branches: ['capture/app-store-build23-macos']
 permissions:
   contents: read
 jobs:
   screenshots:
-    runs-on: xcode-27
+    runs-on: macos-26
     timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
         include:
-          - device: iPhone 18 Pro
+          - device: iPhone 17
             label: iphone-medium
           - device: iPad Pro 13-inch (M5)
             label: ipad-13
-          - device: iPhone Duo
-            label: iphone-duo
     steps:
       - uses: actions/checkout@v4
       - name: Select Xcode
         run: |
-          sudo xcode-select --switch /Applications/Xcode_27.2.app/Contents/Developer
           xcrun simctl list devices available
       - uses: subosito/flutter-action@v2
         with:
