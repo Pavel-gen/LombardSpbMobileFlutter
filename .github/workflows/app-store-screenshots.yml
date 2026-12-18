@@ -1,7 +1,7 @@
-name: App Store screenshots for build 23
+name: App Store cabinet screenshots after page load
 on:
   push:
-    branches: ['capture/app-store-build23']
+    branches: ['capture/app-store-cabinet-loaded']
 permissions:
   contents: read
 jobs:
@@ -20,10 +20,15 @@ jobs:
             label: iphone-duo
     steps:
       - uses: actions/checkout@v4
-      - name: Select Xcode
+      - name: Select Xcode and start simulator
+        env:
+          DEVICE: ${{ matrix.device }}
         run: |
           sudo xcode-select --switch /Applications/Xcode_27.2.app/Contents/Developer
           xcrun simctl list devices available
+ 
+ 
+          echo "SIM=$SIM" >> "$GITHUB_ENV"
       - uses: subosito/flutter-action@v2
         with:
           flutter-version: '3.47.1'

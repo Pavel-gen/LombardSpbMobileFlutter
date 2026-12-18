@@ -3,7 +3,6 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:integration_test/integration_test.dart';
 import 'package:lombardspb/main.dart' as app;
 import 'package:lombardspb/screens/main_webview_screen.dart';
-import 'package:lombardspb/screens/phone_verification_screen.dart';
 import 'package:webview_flutter/webview_flutter.dart';
 
 void main() {
@@ -30,57 +29,36 @@ void main() {
       }
     }
     expect(home.hitTestable(), findsOneWidget);
-    await binding.takeScreenshot('01-home');
-    final calculator = find.text('Калькулятор займа');
-    await tester.ensureVisible(calculator);
-    await tester.tap(calculator);
-    await tester.pumpAndSettle();
-    expect(find.text('Металл:'), findsOneWidget);
-    await tester.enterText(find.byType(TextField).first, '3.5');
-    FocusManager.instance.primaryFocus?.unfocus();
-    await tester.pumpAndSettle();
-    await binding.takeScreenshot('02-calculator');
-    await tester.pageBack();
-    await tester.pumpAndSettle();
-    Future<void> captureWebPage(Finder button, String screenshot) async {
-      await tester.ensureVisible(button);
-      await tester.tap(button);
-      final loading = Stopwatch()..start();
-      while (loading.elapsed < const Duration(seconds: 35)) {
-        await tester.pump(const Duration(milliseconds: 500));
-        if (loading.elapsed > const Duration(seconds: 6) &&
-            find.byType(WebViewWidget).evaluate().isNotEmpty &&
-            find.byType(LinearProgressIndicator).evaluate().isEmpty) {
-          break;
-        }
-      }
-      expect(find.byType(MainWebViewScreen), findsOneWidget);
-      expect(find.byType(WebViewWidget), findsOneWidget);
-      await binding.takeScreenshot(screenshot);
-      Navigator.of(tester.element(find.byType(MainWebViewScreen))).pop();
-      await tester.pumpAndSettle();
-    }
-    await captureWebPage(find.text('Личный кабинет'), '03-cabinet');
-    await captureWebPage(home, '04-services');
-
-    final notifications = find.text('Уведомления');
-    await tester.ensureVisible(notifications);
-    await tester.tap(notifications);
-    final waiting = Stopwatch()..start();
-    final notificationsScreen = find.byType(PhoneVerificationScreen);
-    while (waiting.elapsed < const Duration(seconds: 25)) {
-      await tester.pump(const Duration(milliseconds: 400));
-      final later = find.text('Позже').hitTestable();
-      if (later.evaluate().isNotEmpty) {
-        await tester.tap(later.first);
+    await tester.tap(find.text('Личный кабинет'));
+    final screen = find.byType(MainWebViewScreen);
+    final webView = find.byType(WebViewWidget);
+    final progress = find.byType(LinearProgressIndicator);
+    final timer = Stopwatch()..start();
+    var readyFrames = 0;
+    while (timer.elapsed < const Duration(seconds: 150)) {
+      await tester.pump(const Duration(milliseconds: 600));
+      if (screen.evaluate().isEmpty || webView.evaluate().isEmpty ||
+          progress.evaluate().isNotEmpty ||
+          find.text('Обновить').evaluate().isNotEmpty ||
+          find.text('Повторить').evaluate().isNotEmpty) {
+        readyFrames = 0;
         continue;
       }
-      if (notificationsScreen.evaluate().isNotEmpty &&
-          waiting.elapsed > const Duration(seconds: 4)) {
-        break;
+      final controller = tester.widget<WebViewWidget>(webView).controller;
+      try {
+        final ready = await controller.runJavaScriptReturningResult(
+          'document.readyState === "complete" && '
+          'document.body.innerText.includes("Войдите в личный кабинет")',
+        ).timeout(const Duration(seconds: 3));
+        readyFrames = ready.toString() == 'true' ? readyFrames + 1 : 0;
+      } on Exception {
+        readyFrames = 0;
+      }
+      if (readyFrames >= 3) {
+        await binding.takeScreenshot('03-cabinet');
+        return;
       }
     }
-    expect(notificationsScreen, findsOneWidget);
-    await binding.takeScreenshot('05-notifications');
+    fail('Cabinet login form did not finish loading without the progress bar.');
   });
 }
