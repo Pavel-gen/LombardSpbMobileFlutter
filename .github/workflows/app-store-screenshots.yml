@@ -29,12 +29,6 @@ jobs:
           flutter-version: '3.47.1'
           channel: stable
           cache: true
-      - name: Build simulator app
-        run: flutter build ios --simulator --debug
-      - name: Install Maestro
-        run: |
-          curl --fail --silent --show-error --location https://get.maestro.mobile.dev | bash
-          echo "$HOME/.maestro/bin" >> "$GITHUB_PATH"
       - name: Boot and capture
         env:
           DEVICE: ${{ matrix.device }}
@@ -43,9 +37,8 @@ jobs:
           xcrun simctl boot "$SIM"
           xcrun simctl bootstatus "$SIM" -b
           xcrun simctl status_bar "$SIM" override --time '9:41' --dataNetwork wifi --wifiMode active --wifiBars 3 --cellularMode active --cellularBars 4 --batteryState discharging --batteryLevel 100 || true
-          xcrun simctl install "$SIM" build/ios/iphonesimulator/Runner.app
           mkdir -p screenshots
-          maestro --device "$SIM" test --test-output-dir "$PWD/screenshots" tool/app-store-screenshots.yaml
+          flutter drive -d "$SIM" --driver=tool/app_store_screenshot_driver.dart --target=integration_test/app_store_screenshots_test.dart --no-dds
       - uses: actions/upload-artifact@v4
         if: always()
         with:

@@ -51,6 +51,8 @@ dependencies:
   appmetrica_plugin: ^4.1.0
   workmanager: 0.10.9
 dev_dependencies:
+  integration_test:
+    sdk: flutter
   flutter_test:
     sdk: flutter
 
